@@ -31,7 +31,9 @@ _active_streaming_nodes = set()
 _configured_sampling_rates = {}
 _asset_to_ble_address = {}
 _sdcard_storage_enabled = True
-_sdcard_mount_dir = "sdcard_data"
+# Auto-detect FAT32 boot partition on Raspberry Pi (/boot/firmware) so data is visible in Mac Finder
+import os
+_sdcard_mount_dir = "/boot/firmware/sdcard_data" if os.path.exists("/boot/firmware") else "sdcard_data"
 _active_serial_conn = None
 _active_ble_clients = {}
 _gateway_event_loop = None
