@@ -71,12 +71,13 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Dual-Node Live Physical Validation: Verified live streaming on Node 1 (`xiao-78779ddd` at 3,200 Hz, 23.1 °C, $a_x = -0.076\ \text{m/s}^2$) and Node 2 (`xiao-bafdedc8` at 9,600 Hz, 22.3 °C, $a_x = 0.002\ \text{m/s}^2$) with 100% genuine physical sensor data (ADXL382 + ADS1220 PT100).
 
 ## 4. Current Phase & Next Milestones
-- **Phase 5.5: Physical Raspberry Pi 5 Dedicated Gateway Deployment (Active)**:
-  - Deploy `gateway/rpi_publisher.py` directly to the physical Raspberry Pi 5 mounted on the test rig.
-  - Connect Raspberry Pi 5 to local network (Ethernet or Wi-Fi).
-  - Configure `condition-monitor-gateway.service` as a systemd background daemon on the Pi 5 for headless boot recovery.
-  - The Raspberry Pi 5 ingests BLE from all wireless sensor nodes (e.g. `IAA-xiao-bafdedc8`) and publishes over the local network (LAN / Wi-Fi) to the central MQTT broker (`141.18.210.20:1883`).
-  - Completely decouples the Mac from Bluetooth and local gateway processes; dashboard on the Mac (or any LAN device) simply streams live telemetry over WebSocket.
+- **Phase 5.5: Physical Raspberry Pi 5 Dedicated Gateway Deployment (Completed)**:
+  - Deployed `gateway/rpi_publisher.py` directly to the physical Raspberry Pi 5 (`192.168.0.106`) on Debian 13 (Trixie).
+  - Connected Raspberry Pi 5 to local Wi-Fi (`KHAN_MLD`) with passwordless SSH public key authentication.
+  - Configured `condition-monitor-gateway.service` as an active systemd background daemon (`Active: active (running)`) for headless auto-start and reboot recovery.
+  - Successfully connected to central MQTT broker at `192.168.0.102:1883` and subscribed to `sensors/+/control`.
+  - Implemented CSV logging structure (`sdcard_data/test_<ID>_<DATE>/vibration_acceleration/` and `temperature/`) directly on Pi 5 SD card for 10-second burst intervals.
+  - Completely decoupled Mac from Bluetooth and serial ingestion processes.
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:
   - Implement rolling-window anomaly scoring with LSTM Autoencoders and XGBoost.
   - Wire ML inference results into TimescaleDB and live WebSocket broadcasts.
