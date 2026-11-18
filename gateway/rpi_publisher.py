@@ -26,8 +26,8 @@ NUS_TX_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 
 # Per-sensor active control & SD storage settings
+# Strict Admin Control: Nodes do NOT stream packets until admin explicitly starts them in Test Design
 _active_streaming_nodes = set()
-_paused_streaming_nodes = set()
 _sdcard_storage_enabled = True
 _sdcard_mount_dir = "sdcard_data"
 _active_serial_conn = None
@@ -276,9 +276,9 @@ async def run_ble_mode(mqtt_client, args):
                         asset_id = str(payload_json.get("asset_id") or payload_json.get("id") or args.asset).strip()
                         asset_name = str(payload_json.get("name") or payload_json.get("asset_name") or asset_id.replace("-", " ").title()).strip()
 
-                        # Check if streaming is explicitly paused for this node
-                        global _active_streaming_nodes, _paused_streaming_nodes
-                        if asset_id in _paused_streaming_nodes:
+                        # Strict Admin Control: Only stream if explicitly activated in Test Design
+                        global _active_streaming_nodes
+                        if asset_id not in _active_streaming_nodes:
                             continue
                         if not hasattr(handle_rx, "_logged"):
                             handle_rx._logged = True
@@ -413,9 +413,9 @@ async def run_serial_worker(mqtt_client, args):
                         asset_id = str(data.get("asset_id") or data.get("id") or args.asset).strip()
                         asset_name = str(data.get("name") or data.get("asset_name") or asset_id.replace('-', ' ').title()).strip()
 
-                        # Check if streaming is explicitly paused for this node
-                        global _active_streaming_nodes, _paused_streaming_nodes
-                        if asset_id in _paused_streaming_nodes:
+                        # Strict Admin Control: Only stream if explicitly activated in Test Design
+                        global _active_streaming_nodes
+                        if asset_id not in _active_streaming_nodes:
                             continue
                         raw_vx = float(data.get("vibration_x") if data.get("vibration_x") is not None else data.get("vx", data.get("vib_x", 0.0)))
                         raw_vy = float(data.get("vibration_y") if data.get("vibration_y") is not None else data.get("vy", data.get("vib_y", 0.0)))
@@ -501,14 +501,12 @@ def main():
             print(f"📥 [Gateway Control] Received configuration for '{asset_id}': {ctrl}")
 
             # Track per-node active streaming state at the gateway level
-            global _active_streaming_nodes, _paused_streaming_nodes
+            global _active_streaming_nodes
             if "streaming" in ctrl:
                 if ctrl["streaming"]:
-                    _paused_streaming_nodes.discard(asset_id)
                     _active_streaming_nodes.add(asset_id)
                     print(f"🟢 [Gateway Streaming] Sensor node '{asset_id}' streaming ACTIVE.")
                 else:
-                    _paused_streaming_nodes.add(asset_id)
                     _active_streaming_nodes.discard(asset_id)
                     print(f"🔴 [Gateway Streaming] Sensor node '{asset_id}' streaming PAUSED.")
 

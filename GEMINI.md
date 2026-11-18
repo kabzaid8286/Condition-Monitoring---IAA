@@ -63,6 +63,10 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Debounced toast system eliminating duplicate popup alerts in React StrictMode.
   - Dynamic sampling rate badge in Overview view header replacing hardcoded 12.8 kHz text.
   - Prepared Raspberry Pi 5 deployment kit: `gateway/setup_pi.sh`, `gateway/requirements.txt`, and `gateway/condition-monitor-gateway.service`.
+- **Phase 5.10: Strict Admin-Governed Streaming & Dynamic Sampling Rate Sync (Completed)**:
+  - Bluetooth auto-connection and discovery decoupled from live stream transmission: nodes auto-connect on BLE and register in the system in standby mode without auto-transmitting packets.
+  - Strict admin opt-in streaming control: incoming packets are held/dropped at gateway until admin clicks "Stream Node" in Test Design view.
+  - Dynamic machine sampling rate synchronization: Overview view header dynamically reflects the selected machine's configured sampling rate from Test Design.
 
 ## 4. Current Phase & Next Milestones
 - **Phase 5.5: Physical Raspberry Pi 5 Dedicated Gateway Deployment (Active)**:
