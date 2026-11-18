@@ -28,6 +28,7 @@ NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 # Per-sensor active control & SD storage settings
 # Strict Admin Control: Nodes do NOT stream packets until admin explicitly starts them in Test Design
 _active_streaming_nodes = set()
+_configured_sampling_rates = {}
 _sdcard_storage_enabled = True
 _sdcard_mount_dir = "sdcard_data"
 _active_serial_conn = None
@@ -287,7 +288,8 @@ async def run_ble_mode(mqtt_client, args):
                         raw_vy = float(payload_json.get("vibration_y") if payload_json.get("vibration_y") is not None else payload_json.get("vy", payload_json.get("vib_y", 0.0)))
                         explicit_ax = payload_json.get("accel_x") or payload_json.get("ax")
                         explicit_ay = payload_json.get("accel_y") or payload_json.get("ay")
-                        packet_rate = int(payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)
+                        configured_rate = _configured_sampling_rates.get(asset_id)
+                        packet_rate = int(payload_json.get("rate") or payload_json.get("sampling_rate") or configured_rate or 12800)
                         kinematics = process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax, explicit_ay, sample_rate_hz=packet_rate)
 
                         readings = {
@@ -421,7 +423,8 @@ async def run_serial_worker(mqtt_client, args):
                         raw_vy = float(data.get("vibration_y") if data.get("vibration_y") is not None else data.get("vy", data.get("vib_y", 0.0)))
                         explicit_ax = data.get("accel_x") or data.get("ax")
                         explicit_ay = data.get("accel_y") or data.get("ay")
-                        packet_rate = int(data.get("rate") or data.get("sampling_rate") or 12800)
+                        configured_rate = _configured_sampling_rates.get(asset_id)
+                        packet_rate = int(data.get("rate") or data.get("sampling_rate") or configured_rate or 12800)
                         kinematics = process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax, explicit_ay, sample_rate_hz=packet_rate)
 
                         readings = {
@@ -500,8 +503,12 @@ def main():
             ctrl = json.loads(msg.payload.decode('utf-8'))
             print(f"📥 [Gateway Control] Received configuration for '{asset_id}': {ctrl}")
 
-            # Track per-node active streaming state at the gateway level
-            global _active_streaming_nodes
+            # Track per-node active streaming state & sampling rate at the gateway level
+            global _active_streaming_nodes, _configured_sampling_rates
+            if "sampling_rate" in ctrl or "rate" in ctrl:
+                target_rate = int(ctrl.get("sampling_rate") or ctrl.get("rate") or 12800)
+                _configured_sampling_rates[asset_id] = target_rate
+                print(f"⚙️ [Gateway Config] Sensor node '{asset_id}' sampling rate updated to {target_rate} Hz.")
             if "streaming" in ctrl:
                 if ctrl["streaming"]:
                     _active_streaming_nodes.add(asset_id)

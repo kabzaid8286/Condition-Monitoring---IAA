@@ -67,7 +67,7 @@ export default function DashboardPage({ userRole, onLogout }) {
         <main className="main-content">
           <ErrorBoundary>
             {activeView === 'test-design' && userRole === 'admin' && <TestDesignView activeAsset={activeAsset} setActiveAsset={handleSelectAsset} />}
-            {activeView === 'overview' && <OverviewView kpis={kpis} data={data} isConnected={isConnected} />}
+            {activeView === 'overview' && <OverviewView kpis={kpis} data={data} isConnected={isConnected} activeAsset={activeAsset} />}
             {activeView === 'realtime' && <LiveTelemetryView data={data} kpis={kpis} isConnected={isConnected} />}
             {activeView === 'historical' && <HistoricalDataView data={data} activeAsset={activeAsset} isConnected={isConnected} />}
             {activeView === 'ml-models' && <MlModelsView data={data} kpis={kpis} isConnected={isConnected} />}

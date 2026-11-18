@@ -5,7 +5,7 @@ import KpiCard from '../components/dashboard/KpiCard';
 import { commonOptions } from '../components/charts/ChartConfig';
 import { ALERT_DATA } from '../data/systemConfig';
 
-export default function OverviewView({ kpis = {}, data = {} }) {
+export default function OverviewView({ kpis = {}, data = {}, isConnected = false, activeAsset = '' }) {
   const labels = data?.labels || [];
   const vibX = data?.vibX || [];
   const vibY = data?.vibY || [];
@@ -52,7 +52,20 @@ export default function OverviewView({ kpis = {}, data = {} }) {
   // Only consider offline if burstState is explicitly offline or no telemetry has arrived
   const isOffline = !kpis || kpis?.burstState === 'offline';
   const isResting = !isOffline && parseFloat(kpis?.vibRms || 0) < 0.0005;
-  const currentSamplingRate = kpis?.sampleRateHz || 12800;
+
+  // Retrieve configured sampling rate for this machine from local storage parameter settings if set
+  const savedMachineParams = (() => {
+    try {
+      const s = localStorage.getItem('condition_monitoring_machine_params');
+      return s ? JSON.parse(s) : {};
+    } catch {
+      return {};
+    }
+  })();
+  const configuredRate = activeAsset && savedMachineParams[activeAsset]?.samplingRate 
+    ? Number(savedMachineParams[activeAsset].samplingRate) 
+    : null;
+  const currentSamplingRate = configuredRate || kpis?.sampleRateHz || 12800;
 
   return (
     <>
