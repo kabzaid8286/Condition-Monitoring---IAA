@@ -29,6 +29,7 @@ NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 # Strict Admin Control: Nodes do NOT stream packets until admin explicitly starts them in Test Design
 _active_streaming_nodes = set()
 _configured_sampling_rates = {}
+_asset_to_ble_address = {}
 _sdcard_storage_enabled = True
 _sdcard_mount_dir = "sdcard_data"
 _active_serial_conn = None
@@ -276,6 +277,11 @@ async def run_ble_mode(mqtt_client, args):
 
                         asset_id = str(payload_json.get("asset_id") or payload_json.get("id") or args.asset).strip()
                         asset_name = str(payload_json.get("name") or payload_json.get("asset_name") or asset_id.replace("-", " ").title()).strip()
+
+                        # Map asset_id to hardware Bluetooth device address for targeted control routing
+                        global _asset_to_ble_address
+                        if asset_id and address:
+                            _asset_to_ble_address[asset_id] = address
 
                         # Strict Admin Control: Only stream if explicitly activated in Test Design
                         global _active_streaming_nodes
@@ -525,14 +531,17 @@ def main():
                 _active_serial_conn.flush()
                 print(f"📡 [USB Control] Forwarded command to Seeed Studio XIAO over USB Serial.")
 
-            # Send over active BLE client if connected
-            global _active_ble_clients, _gateway_event_loop
+            # Send over active BLE client: targeted to specific device if mapped, or broadcast to all if unmapped
+            global _active_ble_clients, _asset_to_ble_address, _gateway_event_loop
+            target_ble_addr = _asset_to_ble_address.get(asset_id)
             for dev_addr, (b_client, b_rx_char) in list(_active_ble_clients.items()):
+                if target_ble_addr and dev_addr != target_ble_addr:
+                    continue
                 if b_client and b_client.is_connected and b_rx_char:
                     cmd_bytes = (json.dumps(ctrl) + "\n").encode('utf-8')
                     if _gateway_event_loop and not _gateway_event_loop.is_closed():
                         asyncio.run_coroutine_threadsafe(b_client.write_gatt_char(b_rx_char, cmd_bytes, response=False), _gateway_event_loop)
-                    print(f"📡 [BLE Control] Forwarded command to wireless sensor node {dev_addr}.")
+                    print(f"📡 [BLE Control] Forwarded command to wireless sensor node {dev_addr} for '{asset_id}'.")
         except Exception as ex:
             print(f"⚠️ [Gateway Control Error] Failed to route control message: {ex}")
 
