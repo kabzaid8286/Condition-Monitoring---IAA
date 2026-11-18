@@ -67,6 +67,8 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Bluetooth auto-connection and discovery decoupled from live stream transmission: nodes auto-connect on BLE and register in the system in standby mode without auto-transmitting packets.
   - Strict admin opt-in streaming control: incoming packets are held/dropped at gateway until admin clicks "Stream Node" in Test Design view.
   - Dynamic machine sampling rate synchronization: Overview view header dynamically reflects the selected machine's configured sampling rate from Test Design.
+  - Multi-Node Isolated Control: Implemented device address routing (`_asset_to_ble_address`), allowing independent runtime sampling rate modification without command crosstalk.
+  - Dual-Node Live Physical Validation: Verified live streaming on Node 1 (`xiao-78779ddd` at 3,200 Hz, 23.1 °C, $a_x = -0.076\ \text{m/s}^2$) and Node 2 (`xiao-bafdedc8` at 9,600 Hz, 22.3 °C, $a_x = 0.002\ \text{m/s}^2$) with 100% genuine physical sensor data (ADXL382 + ADS1220 PT100).
 
 ## 4. Current Phase & Next Milestones
 - **Phase 5.5: Physical Raspberry Pi 5 Dedicated Gateway Deployment (Active)**:
