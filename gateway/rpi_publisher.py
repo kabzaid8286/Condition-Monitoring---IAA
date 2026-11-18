@@ -37,18 +37,74 @@ _active_ble_clients = {}
 _gateway_event_loop = None
 
 def save_to_sdcard(asset_id: str, payload: dict):
-    """Write raw sensor telemetry to local memory card storage mount path"""
+    """
+    Write structured experimental telemetry to SD card memory.
+    Hierarchy:
+      sdcard_data/
+      └── test_run_<ID>/
+          ├── vibration_acceleration/
+          │   └── vib_accel_<timestamp>.csv
+          └── temperature/
+              └── temp_<timestamp>.csv
+    Logs 10-second active burst data every 30-second duty cycle with timestamps.
+    """
     global _sdcard_storage_enabled, _sdcard_mount_dir
     if not _sdcard_storage_enabled:
         return
     try:
         import os
-        today_str = datetime.date.today().isoformat()
-        target_dir = os.path.join(_sdcard_mount_dir, asset_id, today_str)
-        os.makedirs(target_dir, exist_ok=True)
-        log_file = os.path.join(target_dir, "telemetry_stream.jsonl")
-        with open(log_file, "a", encoding="utf-8") as f:
-            f.write(json.dumps(payload) + "\n")
+        import csv
+        
+        sensors = payload.get("sensors", {})
+        burst_state = sensors.get("burst_state", "active")
+        
+        # In a 30s duty cycle, skip logging when sensor is in low-power sleep state
+        if burst_state == "sleep":
+            return
+            
+        today_str = datetime.date.today().strftime("%Y%m%d")
+        test_dir = os.path.join(_sdcard_mount_dir, f"test_{asset_id}_{today_str}")
+        vib_dir = os.path.join(test_dir, "vibration_acceleration")
+        temp_dir = os.path.join(test_dir, "temperature")
+        os.makedirs(vib_dir, exist_ok=True)
+        os.makedirs(temp_dir, exist_ok=True)
+
+        # 10s burst window timestamp for CSV splitting (rounds to current minute window)
+        now = datetime.datetime.now(datetime.timezone.utc)
+        burst_time_str = now.strftime("%Y%m%d_%H%M")
+        
+        # 1. Vibration & Acceleration CSV
+        vib_csv = os.path.join(vib_dir, f"vib_accel_{burst_time_str}.csv")
+        vib_exists = os.path.isfile(vib_csv)
+        with open(vib_csv, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            if not vib_exists:
+                writer.writerow(["timestamp", "asset_id", "sample_rate_hz", "vib_velocity_x_ms", "vib_velocity_y_ms", "accel_x_ms2", "accel_y_ms2", "accel_g", "rpm"])
+            writer.writerow([
+                payload.get("timestamp", now.isoformat()),
+                asset_id,
+                sensors.get("sample_rate_hz", 12800),
+                sensors.get("vibration_x", 0.0),
+                sensors.get("vibration_y", 0.0),
+                sensors.get("accel_x", 0.0),
+                sensors.get("accel_y", 0.0),
+                sensors.get("accel_g", 0.0),
+                sensors.get("rpm", 0.0)
+            ])
+
+        # 2. Temperature CSV (LS5-PT100A-3L-1.0 via ADS1220)
+        temp_csv = os.path.join(temp_dir, f"temp_{burst_time_str}.csv")
+        temp_exists = os.path.isfile(temp_csv)
+        with open(temp_csv, "a", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            if not temp_exists:
+                writer.writerow(["timestamp", "asset_id", "temp_celsius", "battery_pct"])
+            writer.writerow([
+                payload.get("timestamp", now.isoformat()),
+                asset_id,
+                sensors.get("temperature", 0.0),
+                sensors.get("battery_pct", 100)
+            ])
     except Exception as e:
         pass
 
