@@ -77,6 +77,7 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Configured `condition-monitor-gateway.service` as an active systemd background daemon (`Active: active (running)`) for headless auto-start and reboot recovery.
   - Successfully connected to central MQTT broker at `192.168.0.102:1883` and subscribed to `sensors/+/control`.
   - Implemented CSV logging structure (`sdcard_data/test_<ID>_<DATE>/vibration_acceleration/` and `temperature/`) directly on Pi 5 SD card for 10-second burst intervals.
+  - Configured native Samba (SMB) file sharing daemon (`smb://192.168.0.106/IAA-Data`), allowing immediate wireless browsing, previewing, and extraction of test CSV logs inside macOS Finder without removing the SD card.
   - Completely decoupled Mac from Bluetooth and serial ingestion processes.
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:
   - Implement rolling-window anomaly scoring with LSTM Autoencoders and XGBoost.
