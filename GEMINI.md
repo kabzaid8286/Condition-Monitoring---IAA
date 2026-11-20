@@ -69,16 +69,17 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Dynamic machine sampling rate synchronization: Overview view header dynamically reflects the selected machine's configured sampling rate from Test Design.
   - Multi-Node Isolated Control: Implemented device address routing (`_asset_to_ble_address`), allowing independent runtime sampling rate modification without command crosstalk.
   - Dual-Node Live Physical Validation: Verified live streaming on Node 1 (`xiao-78779ddd` at 3,200 Hz, 23.1 °C, $a_x = -0.076\ \text{m/s}^2$) and Node 2 (`xiao-bafdedc8` at 9,600 Hz, 22.3 °C, $a_x = 0.002\ \text{m/s}^2$) with 100% genuine physical sensor data (ADXL382 + ADS1220 PT100).
+- **Phase 5.11: Physical Raspberry Pi 5 Dedicated Gateway & Standalone AP Field Deployment (Completed)**:
+  - Deployed `gateway/rpi_publisher.py` directly to the physical Raspberry Pi 5 (`192.168.0.107`) on Gigabit Ethernet and headless Debian 64-bit OS.
+  - Configured and activated `condition-monitor-gateway.service` systemd daemon for automatic headless boot recovery and live connection to central broker (`192.168.0.102:1883`).
+  - Configured native Samba (SMB) file sharing daemon (`smb://192.168.0.107/IAA-Data` and `smb://10.42.0.1/IAA-Data`), allowing immediate wireless browsing and extraction of test CSV logs inside macOS Finder without removing the SD card.
+  - Configured permanent autonomous standalone field hotspot (`IAA-Condition-Monitor`, WPA2-PSK `Admin123`, IP `10.42.0.1`) enabling 100% offline edge acquisition and zero-configuration lab/university field deployment without external router dependencies.
+  - Verified live physical sensor streaming with hardware node `IAA-xiao-bafdedc8` (`Sensor Node (BAFDEDC8)`) delivering real-time dual-axis vibration, temperature (26.4 °C), and acceleration (-0.024 m/s²).
 
 ## 4. Current Phase & Next Milestones
-- **Phase 5.5: Physical Raspberry Pi 5 Dedicated Gateway Deployment (Completed)**:
-  - Deployed `gateway/rpi_publisher.py` directly to the physical Raspberry Pi 5 (`192.168.0.106`) on Debian 13 (Trixie).
-  - Connected Raspberry Pi 5 to local Wi-Fi (`KHAN_MLD`) with passwordless SSH public key authentication.
-  - Configured `condition-monitor-gateway.service` as an active systemd background daemon (`Active: active (running)`) for headless auto-start and reboot recovery.
-  - Successfully connected to central MQTT broker at `192.168.0.102:1883` and subscribed to `sensors/+/control`.
-  - Implemented CSV logging structure (`sdcard_data/test_<ID>_<DATE>/vibration_acceleration/` and `temperature/`) directly on Pi 5 SD card for 10-second burst intervals.
-  - Configured native Samba (SMB) file sharing daemon (`smb://192.168.0.106/IAA-Data`), allowing immediate wireless browsing, previewing, and extraction of test CSV logs inside macOS Finder without removing the SD card.
-  - Completely decoupled Mac from Bluetooth and serial ingestion processes.
+- **Phase 5.12: High-Rate Raw Binary Waveform Streamer (BLE 2M PHY)**:
+  - Implement 500 KB binary waveform burst streamer for transmitting 128,000 raw samples per 10s burst over BLE in ~6 seconds.
+  - Unpack binary blocks into full 128,000-row CSV files for high-resolution MATLAB / Python FFT research.
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:
   - Implement rolling-window anomaly scoring with LSTM Autoencoders and XGBoost.
   - Wire ML inference results into TimescaleDB and live WebSocket broadcasts.
