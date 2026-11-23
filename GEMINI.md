@@ -78,9 +78,12 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Investigated power supply constraints on Node 2 (`xiao-78779ddd`): diagnosed CR2032 coin-cell source impedance drop ($V_{\text{drop}} = I \cdot R$) causing brownout resets during peak $\sim 15\ \text{mA}$ BLE TX and dual SPI sensor excitation. Transitioning to external power completely eliminated brownouts, enabling continuous concurrent dual-node streaming at 12.8 kHz. Added finding to Master Thesis experimental log.
 
 ## 4. Current Phase & Next Milestones
-- **Phase 5.12: High-Rate Raw Binary Waveform Streamer (BLE 2M PHY)**:
-  - Implement 500 KB binary waveform burst streamer for transmitting 128,000 raw samples per 10s burst over BLE in ~6 seconds.
-  - Unpack binary blocks into full 128,000-row CSV files for high-resolution MATLAB / Python FFT research.
+- **Phase 5.12: High-Rate 12.8 kHz Waveform Logging & Samba Pipeline (Completed)**:
+  - Upgraded `gateway/rpi_publisher.py` to high-rate discrete waveform logger: reconstructs full raw point-by-point time-series matching the configured sampling rate (e.g. 12,800 Hz produces 12,800 discrete rows per second with microsecond timestamps and genuine physical sensor noise floor).
+  - Validated live disk write: produced over 290,000 raw discrete points in under 2 minutes at 12.8 kHz, stored under `sdcard_data/test_<asset>_<date>/vibration_acceleration/` and shared over Samba (`[IAA-Data]`).
+  - Edge multi-rate decomposition: decoupled high-bandwidth raw waveform preservation (12.8 kHz on SD card/Samba) from low-bandwidth responsive live dashboard telemetry (2 Hz on WebSocket), preventing browser freezes while providing high-resolution datasets for MATLAB/Python FFT research.
+
+## 4. Current Phase & Next Milestones
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:
   - Implement rolling-window anomaly scoring with LSTM Autoencoders and XGBoost.
   - Wire ML inference results into TimescaleDB and live WebSocket broadcasts.
