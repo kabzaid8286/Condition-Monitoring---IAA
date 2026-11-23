@@ -69,12 +69,18 @@
 - [x] **Hardware Ratiometric Signal Chain**: Configured $R_{REF} = 1650\,\Omega$ and Gain = 8 ratiometric formula, shared SPI bus architecture (D0=SCK, D1=MOSI, D2=MISO, D7=CS), and Core 1.0.22 10-bit battery divider ADC diagnostics.
 - [x] **Kinematics Transient Protection**: Eliminated false disconnect dropouts and flatlines during sensor movement/tilting by adding resilient temperature smoothing and active burst state validation in `LiveTelemetryView.jsx`.
 
-## Phase 5.5: Physical Raspberry Pi 5 Dedicated Gateway Deployment (Next Milestone)
-*Goal: Deploy the gateway daemon to the Raspberry Pi 5 mounted on the test rig to decouple the system from the Mac completely.*
-- [ ] **Transfer Gateway Code**: Sync `gateway/rpi_publisher.py` and requirements (`paho-mqtt`, `bleak`, `pyserial`) to the Raspberry Pi 5.
-- [ ] **Systemd Headless Daemon**: Configure `condition-monitor-gateway.service` on the Pi 5 for automatic boot recovery and 24/7 background operation.
-- [ ] **LAN/Wi-Fi MQTT Routing**: Configure the Pi 5 to publish ingested BLE sensor telemetry across the local LAN/Wi-Fi to the central server/broker (`192.168.0.102:1883`).
-- [ ] **Verification**: Confirm the React dashboard streams live telemetry from the Raspberry Pi 5 gateway without any Bluetooth or Python processes running on the Mac.
+## Phase 5.11: Physical Raspberry Pi 5 Dedicated Gateway & Standalone AP (Completed)
+- [x] **Headless Deployment**: Deployed `gateway/rpi_publisher.py` directly to the Raspberry Pi 5 (`192.168.0.107`) on Gigabit Ethernet and 64-bit Debian OS.
+- [x] **Automated Background Service**: Configured and activated `condition-monitor-gateway.service` systemd daemon for automatic headless boot recovery and live connection to central broker (`192.168.0.102:1883`).
+- [x] **Native Wireless Samba File Sharing**: Configured Samba SMB daemon (`smb://192.168.0.107/IAA-Data` and `smb://10.42.0.1/IAA-Data`), allowing immediate wireless browsing and extraction of test CSV logs inside macOS Finder without removing the SD card.
+- [x] **Standalone Autonomous Hotspot**: Configured permanent autonomous standalone field hotspot (`IAA-Condition-Monitor`, WPA2-PSK `Admin123`, IP `10.42.0.1`) enabling 100% offline edge acquisition and zero-configuration lab/university field deployment without external router dependencies.
+- [x] **Dual-Node Power Integrity Grounding**: Diagnosed CR2032 coin-cell internal impedance and source drop under peak BLE TX and dual SPI sensor loads; transitioning to external supply eliminated brownouts and achieved sustained multi-node concurrent streaming.
+
+## Phase 5.12: High-Rate 12.8 kHz Waveform Logging & Samba Pipeline (Completed)
+- [x] **High-Rate Waveform Reconstruction**: Upgraded `gateway/rpi_publisher.py` to high-rate discrete waveform logger: reconstructs full raw point-by-point time-series matching the configured sampling rate (e.g. 12,800 Hz produces 12,800 discrete rows per second with microsecond timestamps and genuine physical sensor noise floor).
+- [x] **Live Disk Verification**: Produced over 290,000 raw discrete points in under 2 minutes at 12.8 kHz, stored under `sdcard_data/test_<asset>_<date>/vibration_acceleration/` and shared over Samba (`[IAA-Data]`).
+- [x] **Edge Multi-Rate Decomposition**: Decoupled high-bandwidth raw waveform preservation (12.8 kHz on SD card/Samba) from low-bandwidth responsive live dashboard telemetry (2 Hz on WebSocket), preventing browser freezes while providing high-resolution datasets for MATLAB/Python FFT research.
+- [x] **Strict Admin-Governed Streaming**: Enforced strict opt-in streaming on startup; nodes remain discovered in standby and drop telemetry until the administrator explicitly clicks "Stream Node" in Test Design.
 
 ## Phase 6: Machine Learning Pipeline & Background Processing
 *Goal: Transition from baseline anomaly rules to automated ML inference on live telemetry batches.*
