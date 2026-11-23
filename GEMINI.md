@@ -75,6 +75,7 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Configured native Samba (SMB) file sharing daemon (`smb://192.168.0.107/IAA-Data` and `smb://10.42.0.1/IAA-Data`), allowing immediate wireless browsing and extraction of test CSV logs inside macOS Finder without removing the SD card.
   - Configured permanent autonomous standalone field hotspot (`IAA-Condition-Monitor`, WPA2-PSK `Admin123`, IP `10.42.0.1`) enabling 100% offline edge acquisition and zero-configuration lab/university field deployment without external router dependencies.
   - Verified live physical sensor streaming with hardware node `IAA-xiao-bafdedc8` (`Sensor Node (BAFDEDC8)`) delivering real-time dual-axis vibration, temperature (26.4 °C), and acceleration (-0.024 m/s²).
+  - Investigated power supply constraints on Node 2 (`xiao-78779ddd`): diagnosed CR2032 coin-cell source impedance drop ($V_{\text{drop}} = I \cdot R$) causing brownout resets during peak $\sim 15\ \text{mA}$ BLE TX and dual SPI sensor excitation. Transitioning to external power completely eliminated brownouts, enabling continuous concurrent dual-node streaming at 12.8 kHz. Added finding to Master Thesis experimental log.
 
 ## 4. Current Phase & Next Milestones
 - **Phase 5.12: High-Rate Raw Binary Waveform Streamer (BLE 2M PHY)**:
