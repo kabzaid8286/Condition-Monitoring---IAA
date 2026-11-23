@@ -18,13 +18,13 @@ export default function TestDesignView({ activeAsset, setActiveAsset }) {
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({ name: '', label: '' });
 
-  // Multi-sensor streaming selection
+  // Multi-sensor streaming selection: strictly opt-in (empty by default unless admin clicked Stream Node)
   const [activeStreamingNodes, setActiveStreamingNodes] = useState(() => {
     try {
       const saved = localStorage.getItem('condition_monitoring_active_streaming');
-      return saved ? JSON.parse(saved) : (activeAsset ? [activeAsset] : []);
+      return saved ? JSON.parse(saved) : [];
     } catch {
-      return activeAsset ? [activeAsset] : [];
+      return [];
     }
   });
 

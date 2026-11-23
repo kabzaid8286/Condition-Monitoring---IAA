@@ -241,7 +241,21 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
               }
 
               // Update live active UI state ONLY if this packet matches the currently selected machine
-              if (incomingId === activeAssetRef.current) {
+              // AND streaming has not been paused for this sensor
+              let isStreamingAllowed = true;
+              try {
+                const savedStreaming = localStorage.getItem('condition_monitoring_active_streaming');
+                if (savedStreaming) {
+                  const parsed = JSON.parse(savedStreaming);
+                  if (Array.isArray(parsed) && !parsed.includes(incomingId)) {
+                    isStreamingAllowed = false;
+                  }
+                } else {
+                  isStreamingAllowed = false;
+                }
+              } catch (e) {}
+
+              if (incomingId === activeAssetRef.current && isStreamingAllowed) {
                 setConnectionMode('live');
                 setIsConnected(true);
                 setData(nextData);
