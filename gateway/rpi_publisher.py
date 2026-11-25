@@ -405,9 +405,9 @@ async def run_ble_mode(mqtt_client, args):
                         if asset_id and address:
                             _asset_to_ble_address[asset_id] = address
 
-                        # Strict Admin Control: Only stream if explicitly activated in Test Design
+                        # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
                         global _active_streaming_nodes
-                        if asset_id not in _active_streaming_nodes:
+                        if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
                             continue
                         if not hasattr(handle_rx, "_logged"):
                             handle_rx._logged = True
@@ -444,7 +444,11 @@ async def run_ble_mode(mqtt_client, args):
                             "sensors": readings,
                             "quality": 100
                         }
-                        mqtt_client.publish(topic, json.dumps(msg), qos=0)
+                        try:
+                            if mqtt_client and getattr(mqtt_client, 'is_connected', lambda: False)():
+                                mqtt_client.publish(topic, json.dumps(msg), qos=0)
+                        except Exception:
+                            pass
                         save_to_sdcard(asset_id, msg)
                         print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [BLE-WIRELESS] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% (12.8 kHz)")
                     except Exception as err:
@@ -543,9 +547,9 @@ async def run_serial_worker(mqtt_client, args):
                         asset_id = str(data.get("asset_id") or data.get("id") or args.asset).strip()
                         asset_name = str(data.get("name") or data.get("asset_name") or asset_id.replace('-', ' ').title()).strip()
 
-                        # Strict Admin Control: Only stream if explicitly activated in Test Design
+                        # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
                         global _active_streaming_nodes
-                        if asset_id not in _active_streaming_nodes:
+                        if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
                             continue
                         raw_vx = float(data.get("vibration_x") if data.get("vibration_x") is not None else data.get("vx", data.get("vib_x", 0.0)))
                         raw_vy = float(data.get("vibration_y") if data.get("vibration_y") is not None else data.get("vy", data.get("vib_y", 0.0)))
@@ -579,7 +583,11 @@ async def run_serial_worker(mqtt_client, args):
                             "sensors": readings,
                             "quality": 100
                         }
-                        mqtt_client.publish(topic, json.dumps(payload), qos=0)
+                        try:
+                            if mqtt_client and getattr(mqtt_client, 'is_connected', lambda: False)():
+                                mqtt_client.publish(topic, json.dumps(payload), qos=0)
+                        except Exception:
+                            pass
                         save_to_sdcard(asset_id, payload)
                         print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [USB-SERIAL] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% (12.8 kHz)")
                     except Exception as err:
@@ -615,6 +623,7 @@ def main():
     parser.add_argument("--serial-port", default=None, help="Explicit USB serial port (e.g. /dev/cu.usbmodem1101 or /dev/ttyACM0). Auto-detects if omitted.")
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD_RATE, help="Serial baud rate (default: 115200)")
     parser.add_argument("--gateway-id", default=DEFAULT_GATEWAY_ID, help="Gateway identifier")
+    parser.add_argument("--auto-record", action="store_true", default=False, help="Autonomous mode: auto-record all discovered sensors to SD card without waiting for MQTT control")
 
     args = parser.parse_args()
 
@@ -679,15 +688,20 @@ def main():
     client.on_message = on_control_message
 
     print(f"🔌 Connecting to MQTT Broker at {args.host}:{args.port}...")
-    connected = False
-    while not connected:
+    mqtt_connected = False
+    max_attempts = 2 if getattr(args, 'auto_record', False) else 4
+    for attempt in range(max_attempts):
         try:
             client.connect(args.host, args.port, keepalive=60)
             client.loop_start()
-            connected = True
+            mqtt_connected = True
+            break
         except Exception as e:
-            print(f"⚠️ Waiting for Mosquitto broker ({e}). Retrying in 2s...")
-            time.sleep(2)
+            print(f"⚠️ MQTT broker unavailable at {args.host}:{args.port} (attempt {attempt+1}/{max_attempts}): {e}")
+            time.sleep(1)
+
+    if not mqtt_connected:
+        print("🌐 [Offline Field Mode] Running autonomously without MQTT broker. BLE acquisition & SD card/Samba logging ACTIVE.")
 
     # Dispatch to Auto Dual Mode (Concurrent Serial + BLE)
     if args.mode == "auto":

@@ -82,6 +82,7 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Upgraded `gateway/rpi_publisher.py` to high-rate discrete waveform logger: reconstructs full raw point-by-point time-series matching the configured sampling rate (e.g. 12,800 Hz produces 12,800 discrete rows per second with microsecond timestamps and genuine physical sensor noise floor).
   - Validated live disk write: produced over 290,000 raw discrete points in under 2 minutes at 12.8 kHz, stored under `sdcard_data/test_<asset>_<date>/vibration_acceleration/` and shared over Samba (`[IAA-Data]`).
   - Edge multi-rate decomposition: decoupled high-bandwidth raw waveform preservation (12.8 kHz on SD card/Samba) from low-bandwidth responsive live dashboard telemetry (2 Hz on WebSocket), preventing browser freezes while providing high-resolution datasets for MATLAB/Python FFT research.
+  - Implemented offline autonomous field resilience: non-blocking MQTT connection with `--auto-record` flag in `gateway/rpi_publisher.py` and `condition-monitor-gateway.service`. When running offline on the standalone hotspot (`IAA-Condition-Monitor`), the Pi 5 immediately starts BLE ingestion and saves raw high-frequency CSV files directly to the SD card/Samba volume without requiring external network connectivity or dashboard activation.
 
 ## 4. Current Phase & Next Milestones
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:

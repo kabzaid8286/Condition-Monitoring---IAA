@@ -1,13 +1,12 @@
 [Unit]
 Description=IAA Condition Monitoring Raspberry Pi 5 Telemetry Gateway
-After=network-online.target
-Wants=network-online.target
+After=network.target
 
 [Service]
 Type=simple
-User=pi
-WorkingDirectory=/home/pi/gateway
-ExecStart=/home/pi/gateway/venv/bin/python3 /home/pi/gateway/rpi_publisher.py --host 141.18.210.20 --port 1883 --mode auto
+User=admin
+WorkingDirectory=/home/admin/gateway
+ExecStart=/home/admin/gateway/venv/bin/python3 -u /home/admin/gateway/rpi_publisher.py --host 192.168.0.102 --port 1883 --mode auto --auto-record
 Restart=always
 RestartSec=5s
 StandardOutput=journal
@@ -15,4 +14,3 @@ StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
-
