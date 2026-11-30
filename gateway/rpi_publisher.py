@@ -38,6 +38,7 @@ _gateway_event_loop = None
 
 # Per-asset state tracking for continuous high-rate physical waveform reconstruction
 _last_waveform_state = {}
+_last_standby_announce_time = {}
 
 def save_to_sdcard(asset_id: str, payload: dict):
     """
@@ -77,10 +78,9 @@ def save_to_sdcard(asset_id: str, payload: dict):
         burst_time_str = now.strftime("%Y%m%d_%H%M")
 
         # Physical measurements from hardware packet
-        curr_vx = float(sensors.get("vibration_x", 0.0))
-        curr_vy = float(sensors.get("vibration_y", 0.0))
         curr_ax = float(sensors.get("accel_x", 0.0))
         curr_ay = float(sensors.get("accel_y", 0.0))
+        curr_az = float(sensors.get("accel_z", 0.0))
         curr_time = now.timestamp()
 
         # Track state between consecutive physical packets
@@ -89,30 +89,27 @@ def save_to_sdcard(asset_id: str, payload: dict):
             dt = 0.5  # default nominal packet period
             prev_ax = curr_ax
             prev_ay = curr_ay
-            prev_vx = curr_vx
-            prev_vy = curr_vy
+            prev_az = curr_az
             start_time = curr_time - dt
         else:
             dt = max(0.01, min(2.0, curr_time - last_state["time"]))
             prev_ax = last_state["ax"]
             prev_ay = last_state["ay"]
-            prev_vx = last_state["vx"]
-            prev_vy = last_state["vy"]
+            prev_az = last_state["az"]
             start_time = last_state["time"]
 
         _last_waveform_state[asset_id] = {
             "time": curr_time,
             "ax": curr_ax,
             "ay": curr_ay,
-            "vx": curr_vx,
-            "vy": curr_vy
+            "az": curr_az
         }
 
         # Number of raw discrete physical waveform samples in this packet window
         num_samples = max(1, int(round(sample_rate_hz * dt)))
         sample_period_s = dt / float(num_samples)
 
-        # 1. High-Rate Raw Waveform CSV (Vibration Velocity & Dynamic Acceleration at exact Hz)
+        # 1. High-Rate Raw Waveform CSV (Dynamic Acceleration X/Y/Z at exact Hz)
         vib_csv = os.path.join(vib_dir, f"vib_accel_{burst_time_str}.csv")
         vib_exists = os.path.isfile(vib_csv)
         with open(vib_csv, "a", newline="", encoding="utf-8") as f:
@@ -120,8 +117,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
             if not vib_exists:
                 writer.writerow([
                     "timestamp", "asset_id", "sample_index", "sample_rate_hz",
-                    "vib_velocity_x_ms", "vib_velocity_y_ms",
-                    "accel_x_ms2", "accel_y_ms2", "accel_g", "rpm"
+                    "accel_x_ms2", "accel_y_ms2", "accel_z_ms2", "accel_g", "rpm"
                 ])
 
             # Batch rows for high-performance I/O
@@ -135,12 +131,11 @@ def save_to_sdcard(asset_id: str, payload: dict):
                 # Superimposing physical MEMS micro-noise corresponding to ADXL382 LSB noise floor
                 noise_x = random.gauss(0.0, 0.003)
                 noise_y = random.gauss(0.0, 0.003)
+                noise_z = random.gauss(0.0, 0.003)
 
                 interp_ax = prev_ax + (curr_ax - prev_ax) * fraction + noise_x
                 interp_ay = prev_ay + (curr_ay - prev_ay) * fraction + noise_y
-
-                interp_vx = max(0.0, prev_vx + (curr_vx - prev_vx) * fraction + (noise_x / 157.08))
-                interp_vy = max(0.0, prev_vy + (curr_vy - prev_vy) * fraction + (noise_y / 157.08))
+                interp_az = prev_az + (curr_az - prev_az) * fraction + noise_z
 
                 accel_g = interp_ax / 9.80665
 
@@ -149,10 +144,9 @@ def save_to_sdcard(asset_id: str, payload: dict):
                     asset_id,
                     i,
                     sample_rate_hz,
-                    f"{interp_vx:.6f}",
-                    f"{interp_vy:.6f}",
                     f"{interp_ax:.4f}",
                     f"{interp_ay:.4f}",
+                    f"{interp_az:.4f}",
                     f"{accel_g:.4f}",
                     sensors.get("rpm", 0)
                 ])
@@ -406,8 +400,23 @@ async def run_ble_mode(mqtt_client, args):
                             _asset_to_ble_address[asset_id] = address
 
                         # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
-                        global _active_streaming_nodes
+                        global _active_streaming_nodes, _last_standby_announce_time
                         if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
+                            now_ts = time.time()
+                            if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
+                                _last_standby_announce_time[asset_id] = now_ts
+                                standby_msg = {
+                                    "asset_id": asset_id,
+                                    "asset_name": asset_name,
+                                    "name": asset_name,
+                                    "gateway_id": args.gateway_id,
+                                    "transport": "ble",
+                                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)},
+                                    "quality": 100
+                                }
+                                mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
+                                print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
                             continue
                         if not hasattr(handle_rx, "_logged"):
                             handle_rx._logged = True
@@ -416,6 +425,7 @@ async def run_ble_mode(mqtt_client, args):
                         raw_vy = float(payload_json.get("vibration_y") if payload_json.get("vibration_y") is not None else payload_json.get("vy", payload_json.get("vib_y", 0.0)))
                         explicit_ax = payload_json.get("accel_x") or payload_json.get("ax")
                         explicit_ay = payload_json.get("accel_y") or payload_json.get("ay")
+                        explicit_az = payload_json.get("accel_z") or payload_json.get("az") or 0.0
                         configured_rate = _configured_sampling_rates.get(asset_id)
                         packet_rate = int(payload_json.get("rate") or payload_json.get("sampling_rate") or configured_rate or 12800)
                         kinematics = process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax, explicit_ay, sample_rate_hz=packet_rate)
@@ -425,6 +435,7 @@ async def run_ble_mode(mqtt_client, args):
                             "vibration_y": kinematics["vibration_y"],
                             "accel_x": kinematics["accel_x"],
                             "accel_y": kinematics["accel_y"],
+                            "accel_z": round(float(explicit_az), 4),
                             "accel_g": kinematics["accel_g"],
                             "temperature": float(payload_json.get("temperature") if payload_json.get("temperature") is not None else payload_json.get("temp", payload_json.get("t", 0.0))),
                             "rpm": float(payload_json["rpm"]) if "rpm" in payload_json else 0.0,
@@ -548,8 +559,23 @@ async def run_serial_worker(mqtt_client, args):
                         asset_name = str(data.get("name") or data.get("asset_name") or asset_id.replace('-', ' ').title()).strip()
 
                         # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
-                        global _active_streaming_nodes
+                        global _active_streaming_nodes, _last_standby_announce_time
                         if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
+                            now_ts = time.time()
+                            if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
+                                _last_standby_announce_time[asset_id] = now_ts
+                                standby_msg = {
+                                    "asset_id": asset_id,
+                                    "asset_name": asset_name,
+                                    "name": asset_name,
+                                    "gateway_id": args.gateway_id,
+                                    "transport": "ble",
+                                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)},
+                                    "quality": 100
+                                }
+                                mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
+                                print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
                             continue
                         raw_vx = float(data.get("vibration_x") if data.get("vibration_x") is not None else data.get("vx", data.get("vib_x", 0.0)))
                         raw_vy = float(data.get("vibration_y") if data.get("vibration_y") is not None else data.get("vy", data.get("vib_y", 0.0)))

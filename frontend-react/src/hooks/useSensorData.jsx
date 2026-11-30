@@ -100,9 +100,10 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
       setIsConnected(true);
       setConnectionMode('live');
     } else {
-      // Unconnected machine: immediately zero / offline
-      setData(getInitialDataBuffer(activeAsset));
-      setKpis(OFFLINE_KPIS);
+      // Offline machine: preserve last measured data & KPIs if available, just mark offline
+      setData(assetDataMapRef.current[activeAsset] || getInitialDataBuffer(activeAsset));
+      const lastKpi = assetKpisMapRef.current[activeAsset];
+      setKpis(lastKpi ? { ...lastKpi, burstState: 'offline' } : OFFLINE_KPIS);
       setIsConnected(false);
       setConnectionMode('offline');
     }
@@ -123,10 +124,11 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
         setConnectionMode('live');
         setIsConnected(true);
       } else {
-        // Disconnected or unplugged: drop live gauges strictly to zero/offline
+        // Disconnected or burst sleep: preserve last measured KPIs, just mark offline
         setConnectionMode('offline');
         setIsConnected(false);
-        setKpis(OFFLINE_KPIS);
+        const lastKpi = assetKpisMapRef.current[currentAsset];
+        setKpis(lastKpi ? { ...lastKpi, burstState: 'offline' } : OFFLINE_KPIS);
       }
     }, 1000);
 
@@ -172,6 +174,11 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
               // Auto-detect new sensor if not yet registered in system design (live hardware wake-up)
               if (autoRegisterSensor) {
                 autoRegisterSensor(incomingId, item.name || item.asset_name, true);
+              }
+
+              // If this is a standby discovery announcement, register it without overriding live KPIs
+              if (item.burst_state === 'standby') {
+                return;
               }
 
               // Update last packet timestamp for THIS specific sensor
@@ -271,13 +278,14 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
           if (isUnmounted) return;
           setIsConnected(false);
           setConnectionMode('offline');
-          setKpis(OFFLINE_KPIS);
+          setKpis(prev => ({ ...prev, burstState: 'offline' }));
         };
 
         socket.onclose = () => {
           if (isUnmounted) return;
           setIsConnected(false);
           setConnectionMode('offline');
+          setKpis(prev => ({ ...prev, burstState: 'offline' }));
           setKpis(OFFLINE_KPIS);
           reconnectTimeoutRef.current = setTimeout(connectWebSocket, 4000);
         };
