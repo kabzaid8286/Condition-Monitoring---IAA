@@ -18,10 +18,10 @@ export default function TestDesignView({ activeAsset, setActiveAsset }) {
   const [editingId, setEditingId] = useState(null);
   const [editForm, setEditForm] = useState({ name: '', label: '' });
 
-  // Multi-sensor streaming selection: strictly opt-in (empty by default unless admin clicked Stream Node)
+  // Multi-sensor streaming selection: strictly opt-in per session (starts OFF on fresh system/browser restart)
   const [activeStreamingNodes, setActiveStreamingNodes] = useState(() => {
     try {
-      const saved = localStorage.getItem('condition_monitoring_active_streaming');
+      const saved = sessionStorage.getItem('condition_monitoring_active_streaming');
       return saved ? JSON.parse(saved) : [];
     } catch {
       return [];
@@ -33,7 +33,7 @@ export default function TestDesignView({ activeAsset, setActiveAsset }) {
       const exists = prev.includes(id);
       const next = exists ? prev.filter(x => x !== id) : [...prev, id];
       try {
-        localStorage.setItem('condition_monitoring_active_streaming', JSON.stringify(next));
+        sessionStorage.setItem('condition_monitoring_active_streaming', JSON.stringify(next));
       } catch {}
       
       // Dispatch control update to backend / gateway (include saved rate & duty cycle when starting)

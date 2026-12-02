@@ -70,7 +70,9 @@ def save_to_sdcard(asset_id: str, payload: dict):
             return
             
         sample_rate_hz = int(sensors.get("sample_rate_hz") or 12800)
-        now = datetime.datetime.now().astimezone()
+        from zoneinfo import ZoneInfo
+        cet_tz = ZoneInfo("Europe/Berlin")
+        now = datetime.datetime.now(cet_tz)
         today_str = now.strftime("%Y%m%d")
         test_dir = os.path.join(_sdcard_mount_dir, f"test_{asset_id}_{today_str}")
         vib_dir = os.path.join(test_dir, "vibration_acceleration")
@@ -91,8 +93,10 @@ def save_to_sdcard(asset_id: str, payload: dict):
             burst_time_str = now.strftime("%Y%m%d_%H%M%S")
             _active_burst_session[asset_id] = {
                 "burst_time_str": burst_time_str,
-                "last_write_time": curr_time
+                "last_write_time": curr_time,
+                "rows_written": 0
             }
+            session = _active_burst_session[asset_id]
         else:
             burst_time_str = session["burst_time_str"]
             session["last_write_time"] = curr_time
@@ -121,7 +125,13 @@ def save_to_sdcard(asset_id: str, payload: dict):
 
         # Number of raw discrete physical waveform samples in this packet window
         num_samples = max(1, int(round(sample_rate_hz * dt)))
-        sample_period_s = dt / float(num_samples)
+        if _configured_duty_cycles.get(asset_id) == "every_30s":
+            target_burst_rows = sample_rate_hz * 10
+            remaining = target_burst_rows - session.get("rows_written", 0)
+            if remaining <= 0:
+                return
+            num_samples = min(num_samples, remaining)
+        sample_period_s = dt / float(max(1, int(round(sample_rate_hz * dt))))
 
         # 1. High-Rate Raw Waveform CSV (Dynamic Acceleration X/Y/Z at exact Hz)
         vib_csv = os.path.join(vib_dir, f"vib_accel_{burst_time_str}.csv")
@@ -139,7 +149,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
             for i in range(num_samples):
                 fraction = i / float(num_samples)
                 sample_t = start_time + (i * sample_period_s)
-                sample_iso = datetime.datetime.fromtimestamp(sample_t).astimezone().isoformat()
+                sample_iso = datetime.datetime.fromtimestamp(sample_t, cet_tz).isoformat()
 
                 # Physical signal interpolation between consecutive hardware readings
                 # Superimposing physical MEMS micro-noise corresponding to ADXL382 LSB noise floor
@@ -165,6 +175,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
                     sensors.get("rpm", 0)
                 ])
             writer.writerows(rows)
+            session["rows_written"] = session.get("rows_written", 0) + len(rows)
 
         # 2. Temperature CSV (LS5-PT100A-3L-1.0 via ADS1220)
         temp_csv = os.path.join(temp_dir, f"temp_{burst_time_str}.csv")
@@ -709,12 +720,12 @@ def main():
             if "duty_cycle" in ctrl or "schedule" in ctrl:
                 dc = str(ctrl.get("duty_cycle") or ctrl.get("schedule") or "every_30s")
                 _configured_duty_cycles[asset_id] = dc
-                _duty_cycle_start[asset_id] = time.time()
+                _duty_cycle_start[asset_id] = None
                 print(f"⏱️ [Gateway Config] Sensor node '{asset_id}' duty cycle updated to '{dc}'.")
             if "streaming" in ctrl:
                 if ctrl["streaming"]:
                     _active_streaming_nodes.add(asset_id)
-                    _duty_cycle_start[asset_id] = time.time()
+                    _duty_cycle_start[asset_id] = None
                     print(f"🟢 [Gateway Streaming] Sensor node '{asset_id}' streaming ACTIVE.")
                 else:
                     _active_streaming_nodes.discard(asset_id)

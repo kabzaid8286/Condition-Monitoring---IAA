@@ -277,7 +277,7 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
               // AND streaming has not been paused for this sensor
               let isStreamingAllowed = true;
               try {
-                const savedStreaming = localStorage.getItem('condition_monitoring_active_streaming');
+                const savedStreaming = sessionStorage.getItem('condition_monitoring_active_streaming');
                 if (savedStreaming) {
                   const parsed = JSON.parse(savedStreaming);
                   if (Array.isArray(parsed) && !parsed.includes(incomingId)) {
