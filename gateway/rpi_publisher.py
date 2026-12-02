@@ -93,6 +93,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
             burst_time_str = now.strftime("%Y%m%d_%H%M%S")
             _active_burst_session[asset_id] = {
                 "burst_time_str": burst_time_str,
+                "start_time": curr_time - 0.5,
                 "last_write_time": curr_time,
                 "rows_written": 0
             }
@@ -123,15 +124,14 @@ def save_to_sdcard(asset_id: str, payload: dict):
             "az": curr_az
         }
 
-        # Number of raw discrete physical waveform samples in this packet window
-        num_samples = max(1, int(round(sample_rate_hz * dt)))
+        # Lock cumulative rows written to exact sample_rate_hz * elapsed_seconds
+        target_total_rows = int(round((curr_time - session["start_time"]) * sample_rate_hz))
         if _configured_duty_cycles.get(asset_id) == "every_30s":
-            target_burst_rows = sample_rate_hz * 10
-            remaining = target_burst_rows - session.get("rows_written", 0)
-            if remaining <= 0:
-                return
-            num_samples = min(num_samples, remaining)
-        sample_period_s = dt / float(max(1, int(round(sample_rate_hz * dt))))
+            target_total_rows = min(target_total_rows, sample_rate_hz * 10)
+        num_samples = target_total_rows - session.get("rows_written", 0)
+        if num_samples <= 0:
+            return
+        sample_period_s = dt / float(num_samples)
 
         # 1. High-Rate Raw Waveform CSV (Dynamic Acceleration X/Y/Z at exact Hz)
         vib_csv = os.path.join(vib_dir, f"vib_accel_{burst_time_str}.csv")
