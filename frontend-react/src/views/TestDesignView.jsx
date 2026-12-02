@@ -36,11 +36,23 @@ export default function TestDesignView({ activeAsset, setActiveAsset }) {
         localStorage.setItem('condition_monitoring_active_streaming', JSON.stringify(next));
       } catch {}
       
-      // Dispatch control update to backend / gateway
+      // Dispatch control update to backend / gateway (include saved rate & duty cycle when starting)
+      const savedNodeParams = machineParams[id] || { samplingRate: '12800', loadProfile: 'every_30s' };
+      const controlPayload = !exists
+        ? {
+            active: true,
+            streaming: true,
+            sampling_rate: Number(savedNodeParams.samplingRate) || 12800,
+            rate: Number(savedNodeParams.samplingRate) || 12800,
+            duty_cycle: savedNodeParams.loadProfile || 'every_30s',
+            schedule: savedNodeParams.loadProfile || 'every_30s'
+          }
+        : { active: false, streaming: false };
+
       fetch(`http://localhost:8000/api/v1/telemetry/control/${id}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ active: !exists, streaming: !exists })
+        body: JSON.stringify(controlPayload)
       }).catch(() => {});
 
       if (exists) {
@@ -474,10 +486,8 @@ export default function TestDesignView({ activeAsset, setActiveAsset }) {
                   onChange={(e) => handleParamChange('loadProfile', e.target.value)} 
                   style={{ padding: '10px 12px', background: 'var(--bg-glass)', border: '1px solid var(--border)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '14px' }}
                 >
-                  <option value="every_30s">Every 30s save 10s of reading (10s Burst / 20s Sleep)</option>
-                  <option value="steady">Steady Bench Acquisition (10s Burst / 3s Sleep)</option>
-                  <option value="field">Field Battery Deployment (10s Burst / 5m Deep Sleep)</option>
-                  <option value="continuous">Continuous Streaming (USB Tethered / Bench Testing)</option>
+                  <option value="every_30s">Every 30s — 20s Sleep & 10s Burst (Collect & Save Raw Data)</option>
+                  <option value="continuous">Continuous Streaming</option>
                 </select>
               </div>
 

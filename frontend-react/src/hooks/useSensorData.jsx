@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from 'react';
 import { useAssets } from '../contexts/AssetContext';
+import { toast } from '../utils/toast';
 
 // Default offline state: all gauges and live values zero / null
 export const OFFLINE_KPIS = {
@@ -59,6 +60,8 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
 
   // Per-asset tracking maps
   const assetLastPacketTimeRef = useRef({}); // { [assetId]: timestamp }
+  const assetWasLiveRef = useRef({});        // { [assetId]: boolean }
+  const assetNameMapRef = useRef({});        // { [assetId]: displayName }
   const assetDataMapRef = useRef({});        // { [assetId]: dataBuffer }
   const assetKpisMapRef = useRef({});        // { [assetId]: kpiObject }
   const onAutoSelectRef = useRef(onAutoSelectLiveAsset);
@@ -116,9 +119,23 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
     // Heartbeat monitor: evaluates strictly against the active asset's last packet time
     const heartbeatTimer = setInterval(() => {
       if (isUnmounted) return;
+      const now = Date.now();
+
+      // Check all previously live sensors for unexpected BLE disconnection
+      Object.keys(assetWasLiveRef.current).forEach((id) => {
+        if (assetWasLiveRef.current[id]) {
+          const last = assetLastPacketTimeRef.current[id] || 0;
+          if (last > 0 && (now - last) > 4000) {
+            assetWasLiveRef.current[id] = false;
+            const name = assetNameMapRef.current[id] || id;
+            toast(`Sensor ${name} BLE is disconnected.`, 'error');
+          }
+        }
+      });
+
       const currentAsset = activeAssetRef.current;
       const lastSeen = assetLastPacketTimeRef.current[currentAsset] || 0;
-      const isLiveNow = lastSeen > 0 && (Date.now() - lastSeen) <= 3500;
+      const isLiveNow = lastSeen > 0 && (now - lastSeen) <= 3500;
 
       if (isLiveNow) {
         setConnectionMode('live');
@@ -181,8 +198,17 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
                 return;
               }
 
-              // Update last packet timestamp for THIS specific sensor
+              // Update last packet timestamp and live status for THIS specific sensor
+              const wasLiveBefore = assetWasLiveRef.current[incomingId];
               assetLastPacketTimeRef.current[incomingId] = Date.now();
+              assetWasLiveRef.current[incomingId] = true;
+              const displayName = item.name || item.asset_name || assetNameMapRef.current[incomingId] || incomingId;
+              if (item.name || item.asset_name) {
+                assetNameMapRef.current[incomingId] = item.name || item.asset_name;
+              }
+              if (wasLiveBefore === false) {
+                toast(`Sensor ${displayName} BLE is connected.`, 'success');
+              }
 
               const rawVx = parseFloat(item.vibX || 0);
               const rawVy = parseFloat(item.vibY || 0);

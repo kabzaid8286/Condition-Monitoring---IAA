@@ -29,6 +29,8 @@ NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 # Strict Admin Control: Nodes do NOT stream packets until admin explicitly starts them in Test Design
 _active_streaming_nodes = set()
 _configured_sampling_rates = {}
+_configured_duty_cycles = {}
+_duty_cycle_start = {}
 _asset_to_ble_address = {}
 _sdcard_storage_enabled = True
 _sdcard_mount_dir = "sdcard_data"
@@ -39,6 +41,7 @@ _gateway_event_loop = None
 # Per-asset state tracking for continuous high-rate physical waveform reconstruction
 _last_waveform_state = {}
 _last_standby_announce_time = {}
+_active_burst_session = {}
 
 def save_to_sdcard(asset_id: str, payload: dict):
     """
@@ -51,7 +54,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
           └── temperature/
               └── temp_<timestamp>.csv        <- Synchronized PT100 thermal log
     """
-    global _sdcard_storage_enabled, _sdcard_mount_dir, _last_waveform_state
+    global _sdcard_storage_enabled, _sdcard_mount_dir, _last_waveform_state, _active_burst_session
     if not _sdcard_storage_enabled:
         return
     try:
@@ -67,15 +70,13 @@ def save_to_sdcard(asset_id: str, payload: dict):
             return
             
         sample_rate_hz = int(sensors.get("sample_rate_hz") or 12800)
-        today_str = datetime.date.today().strftime("%Y%m%d")
+        now = datetime.datetime.now().astimezone()
+        today_str = now.strftime("%Y%m%d")
         test_dir = os.path.join(_sdcard_mount_dir, f"test_{asset_id}_{today_str}")
         vib_dir = os.path.join(test_dir, "vibration_acceleration")
         temp_dir = os.path.join(test_dir, "temperature")
         os.makedirs(vib_dir, exist_ok=True)
         os.makedirs(temp_dir, exist_ok=True)
-
-        now = datetime.datetime.now(datetime.timezone.utc)
-        burst_time_str = now.strftime("%Y%m%d_%H%M")
 
         # Physical measurements from hardware packet
         curr_ax = float(sensors.get("accel_x", 0.0))
@@ -83,8 +84,21 @@ def save_to_sdcard(asset_id: str, payload: dict):
         curr_az = float(sensors.get("accel_z", 0.0))
         curr_time = now.timestamp()
 
-        # Track state between consecutive physical packets
-        last_state = _last_waveform_state.get(asset_id)
+        # Group CSV files by burst/stream session (new file if gap > 3s, otherwise keep same file)
+        session = _active_burst_session.get(asset_id)
+        is_new_session = session is None or (curr_time - session["last_write_time"]) > 3.0
+        if is_new_session:
+            burst_time_str = now.strftime("%Y%m%d_%H%M%S")
+            _active_burst_session[asset_id] = {
+                "burst_time_str": burst_time_str,
+                "last_write_time": curr_time
+            }
+        else:
+            burst_time_str = session["burst_time_str"]
+            session["last_write_time"] = curr_time
+
+        # Track state between consecutive physical packets (reset on new burst session)
+        last_state = None if is_new_session else _last_waveform_state.get(asset_id)
         if last_state is None:
             dt = 0.5  # default nominal packet period
             prev_ax = curr_ax
@@ -125,7 +139,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
             for i in range(num_samples):
                 fraction = i / float(num_samples)
                 sample_t = start_time + (i * sample_period_s)
-                sample_iso = datetime.datetime.fromtimestamp(sample_t, datetime.timezone.utc).isoformat()
+                sample_iso = datetime.datetime.fromtimestamp(sample_t).astimezone().isoformat()
 
                 # Physical signal interpolation between consecutive hardware readings
                 # Superimposing physical MEMS micro-noise corresponding to ADXL382 LSB noise floor
@@ -400,7 +414,7 @@ async def run_ble_mode(mqtt_client, args):
                             _asset_to_ble_address[asset_id] = address
 
                         # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
-                        global _active_streaming_nodes, _last_standby_announce_time
+                        global _active_streaming_nodes, _last_standby_announce_time, _configured_duty_cycles, _duty_cycle_start
                         if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
                             now_ts = time.time()
                             if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
@@ -418,6 +432,16 @@ async def run_ble_mode(mqtt_client, args):
                                 mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
                                 print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
                             continue
+
+                        # Enforce 10s Burst / 20s Sleep duty cycle synchronized to first packet of each burst
+                        if _configured_duty_cycles.get(asset_id) == "every_30s":
+                            now_dc = time.time()
+                            start_t = _duty_cycle_start.get(asset_id)
+                            if start_t is None or (now_dc - start_t) >= 25.0:
+                                start_t = now_dc
+                                _duty_cycle_start[asset_id] = start_t
+                            if (now_dc - start_t) > 10.2:
+                                continue
                         if not hasattr(handle_rx, "_logged"):
                             handle_rx._logged = True
                             print(f"🔍 [BLE RAW PACKET] {line}")
@@ -427,7 +451,7 @@ async def run_ble_mode(mqtt_client, args):
                         explicit_ay = payload_json.get("accel_y") or payload_json.get("ay")
                         explicit_az = payload_json.get("accel_z") or payload_json.get("az") or 0.0
                         configured_rate = _configured_sampling_rates.get(asset_id)
-                        packet_rate = int(payload_json.get("rate") or payload_json.get("sampling_rate") or configured_rate or 12800)
+                        packet_rate = int(configured_rate or payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)
                         kinematics = process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax, explicit_ay, sample_rate_hz=packet_rate)
 
                         readings = {
@@ -559,7 +583,7 @@ async def run_serial_worker(mqtt_client, args):
                         asset_name = str(data.get("name") or data.get("asset_name") or asset_id.replace('-', ' ').title()).strip()
 
                         # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
-                        global _active_streaming_nodes, _last_standby_announce_time
+                        global _active_streaming_nodes, _last_standby_announce_time, _configured_duty_cycles, _duty_cycle_start
                         if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
                             now_ts = time.time()
                             if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
@@ -577,6 +601,16 @@ async def run_serial_worker(mqtt_client, args):
                                 mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
                                 print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
                             continue
+
+                        # Enforce 10s Burst / 20s Sleep duty cycle synchronized to first packet of each burst
+                        if _configured_duty_cycles.get(asset_id) == "every_30s":
+                            now_dc = time.time()
+                            start_t = _duty_cycle_start.get(asset_id)
+                            if start_t is None or (now_dc - start_t) >= 25.0:
+                                start_t = now_dc
+                                _duty_cycle_start[asset_id] = start_t
+                            if (now_dc - start_t) > 10.2:
+                                continue
                         raw_vx = float(data.get("vibration_x") if data.get("vibration_x") is not None else data.get("vx", data.get("vib_x", 0.0)))
                         raw_vy = float(data.get("vibration_y") if data.get("vibration_y") is not None else data.get("vy", data.get("vib_y", 0.0)))
                         explicit_ax = data.get("accel_x") or data.get("ax")
@@ -666,15 +700,21 @@ def main():
             ctrl = json.loads(msg.payload.decode('utf-8'))
             print(f"📥 [Gateway Control] Received configuration for '{asset_id}': {ctrl}")
 
-            # Track per-node active streaming state & sampling rate at the gateway level
-            global _active_streaming_nodes, _configured_sampling_rates
+            # Track per-node active streaming state, sampling rate & duty cycle at the gateway level
+            global _active_streaming_nodes, _configured_sampling_rates, _configured_duty_cycles, _duty_cycle_start
             if "sampling_rate" in ctrl or "rate" in ctrl:
                 target_rate = int(ctrl.get("sampling_rate") or ctrl.get("rate") or 12800)
                 _configured_sampling_rates[asset_id] = target_rate
                 print(f"⚙️ [Gateway Config] Sensor node '{asset_id}' sampling rate updated to {target_rate} Hz.")
+            if "duty_cycle" in ctrl or "schedule" in ctrl:
+                dc = str(ctrl.get("duty_cycle") or ctrl.get("schedule") or "every_30s")
+                _configured_duty_cycles[asset_id] = dc
+                _duty_cycle_start[asset_id] = time.time()
+                print(f"⏱️ [Gateway Config] Sensor node '{asset_id}' duty cycle updated to '{dc}'.")
             if "streaming" in ctrl:
                 if ctrl["streaming"]:
                     _active_streaming_nodes.add(asset_id)
+                    _duty_cycle_start[asset_id] = time.time()
                     print(f"🟢 [Gateway Streaming] Sensor node '{asset_id}' streaming ACTIVE.")
                 else:
                     _active_streaming_nodes.discard(asset_id)
