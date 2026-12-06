@@ -27,8 +27,8 @@ async def run_single_pass(run_idx: int):
 
     print(f"Connecting to {target.name} ({target.address})...")
     async with BleakClient(target.address, timeout=10.0) as client:
-        mtu = getattr(client, "mtu_size", None)
-        print(f"Connected! Negotiated MTU: {mtu}")
+        mtu_initial = getattr(client, "mtu_size", None)
+        print(f"Connected! Initial MTU: {mtu_initial}")
 
         buf = bytearray()
         bytes_received = 0
@@ -37,10 +37,15 @@ async def run_single_pass(run_idx: int):
         out_of_order = 0
         last_seq = -1
         board_logs = []
+        per_sec_bytes = [0] * 60
+        t_start_rx = None
 
         def on_notify(_sender, data: bytearray):
             nonlocal bytes_received, discarded_bytes, out_of_order, last_seq
             bytes_received += len(data)
+            if t_start_rx is not None:
+                sec_idx = min(59, max(0, int(time.monotonic() - t_start_rx)))
+                per_sec_bytes[sec_idx] += len(data)
             if b'{"log":' in data:
                 try:
                     board_logs.append(data.decode("utf-8", errors="replace").strip())
@@ -69,9 +74,12 @@ async def run_single_pass(run_idx: int):
                 seqs.append(seq)
 
         await client.start_notify(NUS_TX_UUID, on_notify)
-        await asyncio.sleep(1.5)
+        await asyncio.sleep(3.0)
+        mtu_after_3s = getattr(client, "mtu_size", None)
+        print(f"MTU after 3s: {mtu_after_3s}")
         print("Sending THROUGHPUT_TEST\\n and measuring for 60 s...")
-        t0 = time.monotonic()
+        t_start_rx = time.monotonic()
+        t0 = t_start_rx
         await client.write_gatt_char(NUS_RX_UUID, b"THROUGHPUT_TEST\n", response=False)
         await asyncio.sleep(60.0)
         elapsed = time.monotonic() - t0
@@ -81,6 +89,9 @@ async def run_single_pass(run_idx: int):
                 await client.stop_notify(NUS_TX_UUID)
         except Exception:
             pass
+
+    print("Per-second KB/s timeline:", [round(b / 1024.0, 2) for b in per_sec_bytes])
+    print("Board logs:", board_logs)
 
     discarded_bytes += len(buf)
     total_frames = len(seqs)
@@ -97,7 +108,8 @@ async def run_single_pass(run_idx: int):
         "run": run_idx,
         "device": target.name,
         "address": target.address,
-        "mtu_size": mtu,
+        "mtu_initial": mtu_initial,
+        "mtu_after_3s": mtu_after_3s,
         "elapsed_s": round(elapsed, 2),
         "bytes_received": bytes_received,
         "discarded_bytes": discarded_bytes,

@@ -870,27 +870,20 @@ static const char *g_effectiveAssetName = ASSET_NAME;
 
 #if HAS_BLE
 
+static bool s_linkReportPending = false;
+static unsigned long s_linkConnectMs = 0;
+
 void connectCallback(uint16_t conn_handle) {
   BLEConnection *conn = Bluefruit.Connection(conn_handle);
-  uint16_t mtu = 23;
-  uint16_t interval_ms = 0;
-  uint8_t phy = 0;
   if (conn) {
     conn->requestMtuExchange(247);
     conn->requestDataLengthUpdate();
     conn->requestPHY(BLE_GAP_PHY_2MBPS);
-    mtu = conn->getMtu();
-    interval_ms = (uint16_t)((conn->getConnectionInterval() * 125UL) / 100UL);
-    phy = conn->getPHY();
   }
-  char msg[128];
-  snprintf(msg, sizeof(msg), "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u\"}\n",
-           (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy);
+  s_linkReportPending = true;
+  s_linkConnectMs = millis();
   if (Serial) {
-    Serial.print(msg);
-  }
-  if (bleuart.notifyEnabled()) {
-    bleuart.print(msg);
+    Serial.println("{\"log\":\"[BLE] Central connected, negotiating MTU/DLE/PHY...\"}");
   }
 }
 
@@ -985,6 +978,8 @@ void setup() {
   // 6. Initialize BLE.
 #if HAS_BLE
 
+  Bluefruit.configPrphConn(247, 6, 4, 4);
+  Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);
   Bluefruit.begin();
 
   char bleAdvName[32];
@@ -1044,7 +1039,10 @@ void setup() {
 static bool s_tputTestActive = false;
 static unsigned long s_tputStartMs = 0;
 static uint32_t s_tputSeq = 0;
-static uint32_t s_tputUnsent = 0;
+static uint32_t s_tputBytesAccepted = 0;
+static uint32_t s_tputBytesAttempted = 0;
+static uint16_t s_tputCursor = 0;
+static uint8_t s_tputPkt[240];
 
 static void processIncomingCommand(const char *cmdStr) {
   if (!cmdStr || strlen(cmdStr) < 3) return;
@@ -1096,7 +1094,12 @@ static void processIncomingCommand(const char *cmdStr) {
       s_tputTestActive = true;
       s_tputStartMs = millis();
       s_tputSeq = 0;
-      s_tputUnsent = 0;
+      s_tputBytesAccepted = 0;
+      s_tputBytesAttempted = 0;
+      s_tputCursor = 0;
+      s_tputPkt[0] = 'T'; s_tputPkt[1] = 'P'; s_tputPkt[2] = 'U'; s_tputPkt[3] = 'T';
+      memcpy(&s_tputPkt[4], &s_tputSeq, 4);
+      memset(&s_tputPkt[8], 0, sizeof(s_tputPkt) - 8);
     }
 #endif
     return;
@@ -1165,28 +1168,44 @@ void loop() {
   unsigned long now = millis();
 
 #if HAS_BLE
+  if (s_linkReportPending && Bluefruit.connected() && (now - s_linkConnectMs >= 2000UL)) {
+    s_linkReportPending = false;
+    BLEConnection *conn = Bluefruit.Connection(0);
+    uint16_t mtu = conn ? conn->getMtu() : 23;
+    uint16_t interval_ms = conn ? (uint16_t)((conn->getConnectionInterval() * 125UL) / 100UL) : 0;
+    uint8_t phy = conn ? conn->getPHY() : 0;
+    char msg[128];
+    snprintf(msg, sizeof(msg), "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u\"}\n",
+             (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy);
+    if (Serial) Serial.print(msg);
+    if (bleuart.notifyEnabled()) bleuart.print(msg);
+  }
+
   if (s_tputTestActive) {
     if (now - s_tputStartMs >= 60000UL || !Bluefruit.connected()) {
       s_tputTestActive = false;
       if (Bluefruit.connected() && bleuart.notifyEnabled()) {
-        char summary[96];
-        snprintf(summary, sizeof(summary), "{\"log\":\"TPUT_DONE seq=%lu unsent=%lu\"}\n", (unsigned long)s_tputSeq, (unsigned long)s_tputUnsent);
+        char summary[128];
+        snprintf(summary, sizeof(summary),
+                 "{\"log\":\"TPUT_DONE seq=%lu accepted=%lu attempted=%lu\"}\n",
+                 (unsigned long)s_tputSeq, (unsigned long)s_tputBytesAccepted, (unsigned long)s_tputBytesAttempted);
         bleuart.print(summary);
       }
     } else if (bleuart.notifyEnabled()) {
-      uint8_t pkt[240];
-      pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
-      memcpy(&pkt[4], &s_tputSeq, 4);
-      memset(&pkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(pkt) - 8);
-      if (bleuart.availableForWrite() >= (int)sizeof(pkt)) {
-        size_t w = bleuart.write(pkt, sizeof(pkt));
-        if (w == sizeof(pkt)) {
+      int avail = bleuart.availableForWrite();
+      if (avail > 0) {
+        size_t remaining = sizeof(s_tputPkt) - s_tputCursor;
+        size_t toWrite = ((size_t)avail < remaining) ? (size_t)avail : remaining;
+        s_tputBytesAttempted += toWrite;
+        size_t w = bleuart.write(&s_tputPkt[s_tputCursor], toWrite);
+        s_tputBytesAccepted += w;
+        s_tputCursor += w;
+        if (s_tputCursor >= sizeof(s_tputPkt)) {
           s_tputSeq++;
-        } else {
-          s_tputUnsent++;
+          s_tputCursor = 0;
+          memcpy(&s_tputPkt[4], &s_tputSeq, 4);
+          memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(s_tputPkt) - 8);
         }
-      } else {
-        s_tputUnsent++;
       }
     }
     yield();
