@@ -180,7 +180,11 @@ static inline uint8_t adxl_spi_transfer(uint8_t data_out) {
   return data_in;
 }
 
+#define USE_HW_SPI 1
+static char s_adxlDevidLog[96] = "";
+
 static uint8_t adxl_read_reg(uint8_t reg) {
+#if USE_HW_SPI
   SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
   SPI.transfer((reg << 1) | 0x01);
@@ -188,20 +192,39 @@ static uint8_t adxl_read_reg(uint8_t reg) {
   digitalWrite(PIN_ADXL_CS, HIGH);
   SPI.endTransaction();
   return val;
+#else
+  digitalWrite(PIN_ADXL_CS, LOW);
+  for (volatile int d = 0; d < 8; d++) __NOP();
+  adxl_spi_transfer((reg << 1) | 0x01);
+  uint8_t val = adxl_spi_transfer(0x00);
+  digitalWrite(PIN_ADXL_CS, HIGH);
+  for (volatile int d = 0; d < 8; d++) __NOP();
+  return val;
+#endif
 }
 
 static void adxl_write_reg(uint8_t reg, uint8_t val) {
+#if USE_HW_SPI
   SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
   SPI.transfer((reg << 1) | 0x00);
   SPI.transfer(val);
   digitalWrite(PIN_ADXL_CS, HIGH);
   SPI.endTransaction();
+#else
+  digitalWrite(PIN_ADXL_CS, LOW);
+  for (volatile int d = 0; d < 8; d++) __NOP();
+  adxl_spi_transfer((reg << 1) | 0x00);
+  adxl_spi_transfer(val);
+  digitalWrite(PIN_ADXL_CS, HIGH);
+  for (volatile int d = 0; d < 8; d++) __NOP();
+#endif
 }
 
 static void adxl_read_multi(uint8_t start_reg,
                             uint8_t *dest,
                             size_t count) {
+#if USE_HW_SPI
   SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
   SPI.transfer((start_reg << 1) | 0x01);
@@ -210,6 +233,16 @@ static void adxl_read_multi(uint8_t start_reg,
   }
   digitalWrite(PIN_ADXL_CS, HIGH);
   SPI.endTransaction();
+#else
+  digitalWrite(PIN_ADXL_CS, LOW);
+  for (volatile int d = 0; d < 8; d++) __NOP();
+  adxl_spi_transfer((start_reg << 1) | 0x01);
+  for (size_t i = 0; i < count; i++) {
+    dest[i] = adxl_spi_transfer(0x00);
+  }
+  digitalWrite(PIN_ADXL_CS, HIGH);
+  for (volatile int d = 0; d < 8; d++) __NOP();
+#endif
 }
 
 // ============================================================================
@@ -923,13 +956,26 @@ void setup() {
   adxl_write_reg(ADXL38X_DIG_EN, 0xF0);
   delay(5);
 
+#if USE_HW_SPI
+  SPI.setPins(0, 2, 1, PIN_ADXL_CS);
+  SPI.begin();
+#endif
   adxl_write_reg(ADXL38X_OP_MODE, 0x0C);
   delay(200);
 
   adxl_set_odr(8000);
-  s_adxl382Detected = true;
+  uint8_t devid_ad = adxl_read_reg(ADXL38X_DEVID_AD);
+  uint8_t devid_mst = adxl_read_reg(ADXL38X_DEVID_MST);
+  uint8_t part_id = adxl_read_reg(ADXL38X_PART_ID);
+  s_adxl382Detected = (devid_ad == 0xAD && devid_mst == 0x1D);
+  snprintf(s_adxlDevidLog, sizeof(s_adxlDevidLog),
+           "{\"log\":\"ADXL DEVID=0x%02X MST=0x%02X PART=0x%02X %s\"}\n",
+           devid_ad, devid_mst, part_id, s_adxl382Detected ? "OK" : "FAIL");
 
   // 4. Reset and configure ADS1220.
+#if USE_HW_SPI
+  SPI.end();
+#endif
   ads_send_cmd(0x06);
   delay(15);
 
@@ -1107,6 +1153,21 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
   *axisOut = 'Z';
   if (sx >= sy && sx >= sz) { bestRing = s_ringX; bestMean = mx; bestSumSq = sx; *axisOut = 'X'; }
   else if (sy >= sx && sy >= sz) { bestRing = s_ringY; bestMean = my; bestSumSq = sy; *axisOut = 'Y'; }
+
+  static bool s_loggedStartSamples = false;
+  if (!s_loggedStartSamples && bleuart.notifyEnabled()) {
+    s_loggedStartSamples = true;
+    char logBuf[256];
+    int p = snprintf(logBuf, sizeof(logBuf),
+                     "{\"log\":\"ADXL mean_ms2=[%.2f,%.2f,%.2f] raw0_7=[",
+                     (float)(mx * scale_ms2), (float)(my * scale_ms2), (float)(mz * scale_ms2));
+    for (int i = 0; i < 8 && p < (int)sizeof(logBuf) - 16; ++i) {
+      uint32_t idx = (start + i) % GATE2_RING_CAP;
+      p += snprintf(logBuf + p, sizeof(logBuf) - p, "%s%d", (i ? "," : ""), (int)s_ringZ[idx]);
+    }
+    snprintf(logBuf + p, sizeof(logBuf) - p, "]\"}\n");
+    bleuart.print(logBuf);
+  }
 
   float maxAbs = 0.0f;
   for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
