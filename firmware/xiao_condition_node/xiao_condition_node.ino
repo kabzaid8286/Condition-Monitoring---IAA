@@ -872,7 +872,10 @@ static const char *g_effectiveAssetName = ASSET_NAME;
 
 void connectCallback(uint16_t conn_handle) {
   if (Serial) {
-    Serial.println("{\"log\":\"[BLE] Central connected!\"}");
+    Serial.println("{\"log\":\"[BLE] Central connected! FW v1-tput\"}");
+  }
+  if (bleuart.notifyEnabled()) {
+    bleuart.println("{\"log\":\"FW v1-tput\"}");
   }
 }
 
@@ -975,12 +978,12 @@ void setup() {
            "IAA-%s", g_effectiveAssetId);
 
   Bluefruit.setName(bleAdvName);
-  Bluefruit.setTxPower(0);
+  Bluefruit.setTxPower(4);
 
   Bluefruit.Periph.setConnectCallback(connectCallback);
   Bluefruit.Periph.setDisconnectCallback(disconnectCallback);
 
-  Bluefruit.Periph.setConnIntervalMS(20, 40);
+  Bluefruit.Periph.setConnIntervalMS(15, 30);
   Bluefruit.Periph.setConnSlaveLatency(0);
   Bluefruit.Periph.setConnSupervisionTimeoutMS(4000);
 
@@ -1069,17 +1072,26 @@ static void processIncomingCommand(const char *cmdStr) {
   if (strstr(cmdStr, "THROUGHPUT_TEST")) {
 #if HAS_BLE
     if (Bluefruit.connected() && bleuart.notifyEnabled()) {
+      bleuart.println("{\"log\":\"FW v1-tput\"}");
       uint8_t pkt[240];
       pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
       uint32_t seq = 0;
+      uint32_t unsentWrites = 0;
       unsigned long tStart = millis();
       while (millis() - tStart < 60000UL && Bluefruit.connected()) {
         memcpy(&pkt[4], &seq, 4);
         memset(&pkt[8], (uint8_t)(seq & 0xFF), sizeof(pkt) - 8);
-        bleuart.write(pkt, sizeof(pkt));
-        seq++;
+        size_t written = bleuart.write(pkt, sizeof(pkt));
+        if (written == sizeof(pkt)) {
+          seq++;
+        } else {
+          unsentWrites++;
+        }
         yield();
       }
+      char summary[96];
+      snprintf(summary, sizeof(summary), "{\"log\":\"TPUT_DONE seq=%lu unsent=%lu\"}\n", (unsigned long)seq, (unsigned long)unsentWrites);
+      bleuart.print(summary);
     }
 #endif
     return;

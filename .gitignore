@@ -29,3 +29,5 @@ yarn-error.log*
 Condition-Monitoring---IAA/
 sdcard_data/
 gateway.log
+__pycache__/
+*.pyc
