@@ -32,6 +32,33 @@ NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 _active_streaming_nodes = set()
 _configured_sampling_rates = {}
 _latest_spectrum = {}
+
+def _handle_spectrum_packet(asset_id, spec, raw_dir):
+    _latest_spectrum[asset_id] = {
+        "meas_hz": int(spec.get("meas_hz", 8000)),
+        "win_us": int(spec.get("win_us", 0)),
+        "fft_us": int(spec.get("fft_us", 0)),
+        "invalid_win": int(spec.get("invalid_win", 0)),
+        "axis": str(spec.get("axis", "Z")),
+        "db_floor": int(spec.get("db_floor", -60)),
+        "db_ref": float(spec.get("db_ref", 10.0)),
+        "rms": float(spec.get("rms", 0.0)),
+        "peak": float(spec.get("peak", 0.0)),
+        "bins": spec.get("bins", []),
+    }
+    try:
+        out_dir = os.path.join(raw_dir, asset_id)
+        os.makedirs(out_dir, exist_ok=True)
+        csv_path = os.path.join(out_dir, "spectrum_log.csv")
+        write_hdr = not os.path.exists(csv_path)
+        with open(csv_path, "a", encoding="utf-8") as f:
+            if write_hdr:
+                f.write("utc_ts,asset_id,meas_hz,win_us,fft_us,invalid_win,axis,db_floor,db_ref,rms,peak,bins\n")
+            ts = datetime.datetime.now(datetime.timezone.utc).isoformat()
+            s = _latest_spectrum[asset_id]
+            f.write(f"{ts},{asset_id},{s['meas_hz']},{s['win_us']},{s['fft_us']},{s['invalid_win']},{s['axis']},{s['db_floor']},{s['db_ref']},{s['rms']},{s['peak']},\"{json.dumps(s['bins'])}\"\n")
+    except Exception as e:
+        print(f"⚠️ [Spectrum CSV] Failed to write: {e}")
 _configured_duty_cycles = {}
 _duty_cycle_start = {}
 _asset_to_ble_address = {}
@@ -327,6 +354,10 @@ async def run_ble_mode(mqtt_client, args):
                 if line.startswith("{") and line.endswith("}"):
                     try:
                         payload_json = json.loads(line)
+                        if "meas_hz" in payload_json and "bins" in payload_json:
+                            ble_asset = f"xiao-{name.split('-')[-1].lower()}" if "-" in name else str(args.asset)
+                            _handle_spectrum_packet(ble_asset, payload_json, args.raw_dir)
+                            continue
                         if payload_json.get("burst_state") == "sleep":
                             print(f"💤 [BLE] {name} entering low-power sleep for duty cycle.")
                             continue
@@ -393,6 +424,8 @@ async def run_ble_mode(mqtt_client, args):
                             "sample_rate_hz": kinematics["sample_rate_hz"],
                             "burst_state": str(payload_json.get("burst_state", "active"))
                         }
+                        if asset_id in _latest_spectrum:
+                            readings["spectrum"] = _latest_spectrum[asset_id]
 
                         topic = f"sensors/{asset_id}/telemetry"
                         msg = {
@@ -502,16 +535,8 @@ async def run_serial_worker(mqtt_client, args):
                 if line_str.startswith("{") and line_str.endswith("}"):
                     try:
                         data = json.loads(line_str)
-                        if "spec_hz" in data and "bins" in data:
-                            _latest_spectrum[asset_id] = {
-                                "spec_hz": int(data["spec_hz"]),
-                                "meas_hz": int(data.get("meas_hz", data["spec_hz"])),
-                                "rms": float(data.get("rms", 0.0)),
-                                "peak": float(data.get("peak", 0.0)),
-                                "fft_us": int(data.get("fft_us", 0)),
-                                "drop": int(data.get("drop", 0)),
-                                "bins": data["bins"],
-                            }
+                        if "meas_hz" in data and "bins" in data:
+                            _handle_spectrum_packet(str(data.get("asset_id") or args.asset).strip(), data, args.raw_dir)
                             continue
                         if data.get("burst_state") == "sleep":
                             continue
@@ -623,7 +648,7 @@ def main():
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD_RATE, help="Serial baud rate (default: 115200)")
     parser.add_argument("--gateway-id", default=DEFAULT_GATEWAY_ID, help="Gateway identifier")
     parser.add_argument("--auto-record", action="store_true", default=False, help="Autonomous mode: auto-record all discovered sensors to SD card without waiting for MQTT control")
-    parser.add_argument("--raw-dir", default=os.path.expanduser("~/CM_Data"), help="Base directory for raw .bin/.json burst files (default: ~/CM_Data)")
+    parser.add_argument("--raw-dir", default=os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "sdcard_data"), help="Base directory for raw .bin/.json and spectrum CSV files (default: project sdcard_data)")
     parser.add_argument("--throughput-test", action="store_true", default=False, help="Run 60s BLE throughput & packet-loss measurement")
 
     args = parser.parse_args()

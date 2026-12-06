@@ -181,49 +181,35 @@ static inline uint8_t adxl_spi_transfer(uint8_t data_out) {
 }
 
 static uint8_t adxl_read_reg(uint8_t reg) {
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-
-  for (volatile int d = 0; d < 8; d++) __NOP();
-
-  adxl_spi_transfer((reg << 1) | 0x01);
-  uint8_t val = adxl_spi_transfer(0x00);
-
+  SPI.transfer((reg << 1) | 0x01);
+  uint8_t val = SPI.transfer(0x00);
   digitalWrite(PIN_ADXL_CS, HIGH);
-
-  for (volatile int d = 0; d < 8; d++) __NOP();
-
+  SPI.endTransaction();
   return val;
 }
 
 static void adxl_write_reg(uint8_t reg, uint8_t val) {
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-
-  for (volatile int d = 0; d < 8; d++) __NOP();
-
-  adxl_spi_transfer((reg << 1) | 0x00);
-  adxl_spi_transfer(val);
-
+  SPI.transfer((reg << 1) | 0x00);
+  SPI.transfer(val);
   digitalWrite(PIN_ADXL_CS, HIGH);
-
-  for (volatile int d = 0; d < 8; d++) __NOP();
+  SPI.endTransaction();
 }
 
 static void adxl_read_multi(uint8_t start_reg,
                             uint8_t *dest,
                             size_t count) {
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-
-  for (volatile int d = 0; d < 8; d++) __NOP();
-
-  adxl_spi_transfer((start_reg << 1) | 0x01);
-
+  SPI.transfer((start_reg << 1) | 0x01);
   for (size_t i = 0; i < count; i++) {
-    dest[i] = adxl_spi_transfer(0x00);
+    dest[i] = SPI.transfer(0x00);
   }
-
   digitalWrite(PIN_ADXL_CS, HIGH);
-
-  for (volatile int d = 0; d < 8; d++) __NOP();
+  SPI.endTransaction();
 }
 
 // ============================================================================
@@ -940,6 +926,7 @@ void setup() {
   adxl_write_reg(ADXL38X_OP_MODE, 0x0C);
   delay(200);
 
+  adxl_set_odr(8000);
   s_adxl382Detected = true;
 
   // 4. Reset and configure ADS1220.
@@ -1040,7 +1027,7 @@ void setup() {
 // ============================================================================
 // GATE 2: RING BUFFER, FFT (N=1024), AND FRAMED RAW BURST TRANSFER
 // ============================================================================
-#define GATE2_RING_CAP 12800U
+#define GATE2_RING_CAP 1024U
 #define GATE2_FFT_N 1024U
 static int16_t s_ringX[GATE2_RING_CAP];
 static int16_t s_ringY[GATE2_RING_CAP];
@@ -1092,29 +1079,45 @@ static void gate2_sample_once() {
   }
 }
 
-static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, uint8_t *binsOut, size_t numBins) {
+static uint32_t s_invalidWindows = 0;
+static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut, uint8_t *binsOut, size_t numBins) {
   uint32_t t0 = micros();
   const float two_pi = 6.28318530718f;
+  const float scale_ms2 = 9.80665f / 2000.0f; // ADXL382 +/-15g: 2000 LSB/g
   uint32_t start = (s_ringHead >= GATE2_FFT_N) ? (s_ringHead - GATE2_FFT_N) : 0;
-  double mean = 0.0;
-  double sumSq = 0.0;
+
+  double mx = 0, my = 0, mz = 0;
+  for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+    uint32_t idx = (start + i) % GATE2_RING_CAP;
+    mx += s_ringX[idx]; my += s_ringY[idx]; mz += s_ringZ[idx];
+  }
+  mx /= GATE2_FFT_N; my /= GATE2_FFT_N; mz /= GATE2_FFT_N;
+
+  double sx = 0, sy = 0, sz = 0;
+  for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+    uint32_t idx = (start + i) % GATE2_RING_CAP;
+    double dx = (s_ringX[idx] - mx) * scale_ms2;
+    double dy = (s_ringY[idx] - my) * scale_ms2;
+    double dz = (s_ringZ[idx] - mz) * scale_ms2;
+    sx += dx * dx; sy += dy * dy; sz += dz * dz;
+  }
+  const int16_t *bestRing = s_ringZ;
+  double bestMean = mz;
+  double bestSumSq = sz;
+  *axisOut = 'Z';
+  if (sx >= sy && sx >= sz) { bestRing = s_ringX; bestMean = mx; bestSumSq = sx; *axisOut = 'X'; }
+  else if (sy >= sx && sy >= sz) { bestRing = s_ringY; bestMean = my; bestSumSq = sy; *axisOut = 'Y'; }
+
   float maxAbs = 0.0f;
   for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
     uint32_t idx = (start + i) % GATE2_RING_CAP;
-    float v = (float)s_ringZ[idx] * (9.80665f / 2000.0f);
-    s_fftRe[i] = v;
-    mean += v;
-  }
-  mean /= GATE2_FFT_N;
-  for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
-    float ac = s_fftRe[i] - (float)mean;
-    sumSq += ac * ac;
+    float ac = (float)((bestRing[idx] - bestMean) * scale_ms2);
     if (fabsf(ac) > maxAbs) maxAbs = fabsf(ac);
     float w = 0.5f * (1.0f - cosf(two_pi * i / (GATE2_FFT_N - 1)));
     s_fftRe[i] = ac * w;
     s_fftIm[i] = 0.0f;
   }
-  *rmsOut = sqrtf((float)(sumSq / GATE2_FFT_N));
+  *rmsOut = sqrtf((float)(bestSumSq / GATE2_FFT_N));
   *peakOut = maxAbs;
 
   uint32_t j = 0;
@@ -1148,8 +1151,10 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, uint8_t *binsO
   const float scale = 4.0f / GATE2_FFT_N;
   for (size_t b = 0; b < numBins && b < GATE2_FFT_N / 2; ++b) {
     float mag = sqrtf(s_fftRe[b] * s_fftRe[b] + s_fftIm[b] * s_fftIm[b]) * scale;
-    int q = (int)(mag * 25.0f);
-    binsOut[b] = (uint8_t)(q > 255 ? 255 : (q < 0 ? 0 : q));
+    float db = 20.0f * log10f((mag > 1e-4f ? mag : 1e-4f) / 10.0f); // 0 dB = 10 m/s^2, floor = -60 dB
+    if (db < -60.0f) db = -60.0f;
+    if (db > 0.0f) db = 0.0f;
+    binsOut[b] = (uint8_t)((db + 60.0f) * (255.0f / 60.0f));
   }
   s_lastFftUs = micros() - t0;
 }
@@ -1355,36 +1360,37 @@ void loop() {
   }
 
   if (s_isStreamingActive && inActiveWindow && !s_tputTestActive && s_adxl382Detected) {
-    static uint32_t s_lastSampleUs = 0;
-    static uint32_t s_rateWindowStartMs = 0;
-    static uint32_t s_rateSampleCount = 0;
-    static uint32_t s_lastSpecMs = 0;
-    uint32_t nowUs = micros();
-    if ((uint32_t)(nowUs - s_lastSampleUs) >= 125UL) {
-      s_lastSampleUs = nowUs;
-      gate2_sample_once();
-      s_rateSampleCount++;
-    }
-    if (now - s_rateWindowStartMs >= 1000UL) {
-      s_measuredRateHz = s_rateSampleCount;
-      s_rateSampleCount = 0;
-      s_rateWindowStartMs = now;
-    }
-    if (now - s_lastSpecMs >= 1000UL && s_ringCount >= GATE2_FFT_N && bleuart.notifyEnabled()) {
-      s_lastSpecMs = now;
-      float rmsZ = 0.0f, peakZ = 0.0f;
-      uint8_t bins[64];
-      gate2_compute_fft_1024(&rmsZ, &peakZ, bins, 64);
-      char specBuf[384];
-      int pos = snprintf(specBuf, sizeof(specBuf),
-                         "{\"spec_hz\":8000,\"meas_hz\":%lu,\"rms\":%.3f,\"peak\":%.3f,\"fft_us\":%lu,\"drop\":%lu,\"bins\":[",
-                         (unsigned long)s_measuredRateHz, rmsZ, peakZ,
-                         (unsigned long)s_lastFftUs, (unsigned long)s_droppedSamples);
-      for (int i = 0; i < 64 && pos < (int)sizeof(specBuf) - 8; ++i) {
-        pos += snprintf(specBuf + pos, sizeof(specBuf) - pos, "%s%u", (i ? "," : ""), (unsigned)bins[i]);
+    static uint32_t s_lastWinMs = 0;
+    if (now - s_lastWinMs >= 1000UL) {
+      s_lastWinMs = now;
+      uint32_t winStartUs = micros();
+      uint32_t nextUs = winStartUs;
+      for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+        while ((int32_t)(micros() - nextUs) < 0) {}
+        nextUs += 125UL;
+        gate2_sample_once();
       }
-      snprintf(specBuf + pos, sizeof(specBuf) - pos, "]}\n");
-      bleuart.print(specBuf);
+      uint32_t winUs = micros() - winStartUs;
+      if (winUs < 121600UL || winUs > 134400UL) {
+        s_invalidWindows++;
+      } else if (bleuart.notifyEnabled()) {
+        s_measuredRateHz = (uint32_t)((1024.0f * 1000000.0f) / (float)winUs);
+        float rms = 0.0f, peak = 0.0f;
+        char axis = 'Z';
+        uint8_t bins[64];
+        gate2_compute_fft_1024(&rms, &peak, &axis, bins, 64);
+        char specBuf[400];
+        int pos = snprintf(specBuf, sizeof(specBuf),
+                           "{\"meas_hz\":%lu,\"win_us\":%lu,\"fft_us\":%lu,\"invalid_win\":%lu,\"axis\":\"%c\",\"db_floor\":-60,\"db_ref\":10.0,\"rms\":%.3f,\"peak\":%.3f,\"bins\":[",
+                           (unsigned long)s_measuredRateHz, (unsigned long)winUs,
+                           (unsigned long)s_lastFftUs, (unsigned long)s_invalidWindows,
+                           axis, rms, peak);
+        for (int i = 0; i < 64 && pos < (int)sizeof(specBuf) - 8; ++i) {
+          pos += snprintf(specBuf + pos, sizeof(specBuf) - pos, "%s%u", (i ? "," : ""), (unsigned)bins[i]);
+        }
+        snprintf(specBuf + pos, sizeof(specBuf) - pos, "]}\n");
+        bleuart.print(specBuf);
+      }
     }
   }
 

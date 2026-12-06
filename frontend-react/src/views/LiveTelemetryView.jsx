@@ -92,7 +92,7 @@ function DialGauge({ value, min, max, unit, label, color, warnThreshold, critThr
   );
 }
 
-function FFTCanvas({ tickCount, isLive, lastVib = 0 }) {
+function FFTCanvas({ tickCount, isLive, lastVib = 0, spectrum = null, sampleRateHz = 8000 }) {
   const canvasRef = useRef(null);
   const binsRef = useRef([]);
 
@@ -127,9 +127,9 @@ function FFTCanvas({ tickCount, isLive, lastVib = 0 }) {
       ctx.stroke();
     });
 
-    const rateHz = kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000;
+    const rateHz = spectrum?.meas_hz || sampleRateHz || 8000;
     const nyquistHz = rateHz / 2;
-    const realBins = Array.isArray(kpis?.spectrum?.bins) && kpis.spectrum.bins.length > 0 ? kpis.spectrum.bins : null;
+    const realBins = Array.isArray(spectrum?.bins) && spectrum.bins.length > 0 ? spectrum.bins : null;
 
     if (!isLive || !realBins) {
       ctx.fillStyle = 'rgba(255,255,255,0.4)';
@@ -169,7 +169,7 @@ function FFTCanvas({ tickCount, isLive, lastVib = 0 }) {
       const label = hz === 0 ? '0 Hz' : `${(hz / 1000).toFixed(1)} kHz`;
       ctx.fillText(label, pad.left + (i / 4) * cw, pad.top + ch + 16);
     }
-  }, [tickCount, isLive, lastVib, kpis?.spectrum, kpis?.sampleRateHz]);
+  }, [tickCount, isLive, lastVib, spectrum, sampleRateHz]);
 
   return <canvas ref={canvasRef} style={{ width: '100%', height: '140px', display: 'block' }} />;
 }
@@ -290,7 +290,7 @@ export default function LiveTelemetryView({ data = {}, kpis = {}, isConnected = 
           <div className="card-title">Real-Time Multi-Channel Feed</div>
           <div style={{ fontSize: "12px", color: isLive ? "var(--green)" : "var(--amber)", display: "flex", alignItems: "center", gap: "6px" }}>
             <div className={`status-dot ${isLive ? 'live' : 'warn'}`}></div> 
-            {isLive ? `Streaming Live (${((kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000) / 1000).toFixed(1)} kHz Ingest)` : 'Hardware Disconnected — Telemetry Flatline (0.0000 m/s)'}
+            {isLive ? `Streaming Live (${((kpis?.spectrum?.meas_hz || kpis?.sampleRateHz || 8000) / 1000).toFixed(1)} kHz Ingest)` : 'Hardware Disconnected — Telemetry Flatline (0.0000 m/s)'}
           </div>
         </div>
         <div className="chart-wrap" style={{ height: "250px" }}>
@@ -310,7 +310,7 @@ export default function LiveTelemetryView({ data = {}, kpis = {}, isConnected = 
           <div className="card-title">
             Frequency Spectrum (FFT) 
             <span style={{ fontSize: "11px", color: "var(--text-secondary)", fontWeight: 400, marginLeft: "8px" }}>
-              ({((kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000) / 1000).toFixed(1)} kHz Sampling Rate • {((kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000) / 2000).toFixed(1)} kHz Nyquist)
+              ({((kpis?.spectrum?.meas_hz || kpis?.sampleRateHz || 8000) / 1000).toFixed(2)} kHz • {((kpis?.spectrum?.meas_hz || kpis?.sampleRateHz || 8000) / 2000).toFixed(2)} kHz Nyquist • {kpis?.spectrum?.db_floor ?? -60}..0 dB)
             </span>
           </div>
           <div className={`badge ${isLive ? 'blue' : 'warn'}`}>
@@ -322,6 +322,8 @@ export default function LiveTelemetryView({ data = {}, kpis = {}, isConnected = 
             tickCount={labels.length} 
             isLive={isLive} 
             lastVib={lastVib} 
+            spectrum={kpis?.spectrum}
+            sampleRateHz={kpis?.sampleRateHz}
           />
         </div>
       </div>
