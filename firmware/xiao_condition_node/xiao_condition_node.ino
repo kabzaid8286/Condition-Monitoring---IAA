@@ -944,6 +944,9 @@ void setup() {
   pinMode(PIN_ADXL_MOSI, OUTPUT);
   digitalWrite(PIN_ADXL_MOSI, LOW);
 
+  SPI.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
+  SPI.begin();
+
   pinMode(PIN_ADXL_MISO, INPUT);
 
   // 3. Reset and configure ADXL382.
@@ -1435,6 +1438,30 @@ void loop() {
       if (winUs < 121600UL || winUs > 134400UL) {
         s_invalidWindows++;
       } else if (bleuart.notifyEnabled()) {
+        static bool s_loggedRaw8 = false;
+        if (!s_loggedRaw8) {
+          s_loggedRaw8 = true;
+          uint8_t devid = adxl_read_reg(ADXL38X_DEVID_AD);
+          uint8_t mst = adxl_read_reg(ADXL38X_DEVID_MST);
+          uint8_t partid = adxl_read_reg(ADXL38X_PART_ID);
+          char idMsg[96];
+          snprintf(idMsg, sizeof(idMsg), "{\"log\":\"ADXL DEVID=0x%02X MST=0x%02X PART=0x%02X %s\"}\n",
+                   devid, mst, partid, (devid == 0xAD && mst == 0x1D) ? "OK" : "FAIL");
+          bleuart.print(idMsg);
+
+          double mx = 0, my = 0, mz = 0;
+          for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+            mx += s_ringX[i]; my += s_ringY[i]; mz += s_ringZ[i];
+          }
+          const float sc = 9.80665f / 2000.0f;
+          char rMsg[192];
+          snprintf(rMsg, sizeof(rMsg),
+                   "{\"log\":\"RAW8 z=[%d,%d,%d,%d,%d,%d,%d,%d] mean=(%.2f,%.2f,%.2f) m/s2\"}\n",
+                   s_ringZ[0], s_ringZ[1], s_ringZ[2], s_ringZ[3],
+                   s_ringZ[4], s_ringZ[5], s_ringZ[6], s_ringZ[7],
+                   (float)(mx / GATE2_FFT_N) * sc, (float)(my / GATE2_FFT_N) * sc, (float)(mz / GATE2_FFT_N) * sc);
+          bleuart.print(rMsg);
+        }
         s_measuredRateHz = (uint32_t)((1024.0f * 1000000.0f) / (float)winUs);
         float rms = 0.0f, peak = 0.0f;
         char axis = 'Z';
