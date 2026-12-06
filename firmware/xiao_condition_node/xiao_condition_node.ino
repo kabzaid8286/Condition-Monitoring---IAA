@@ -1076,8 +1076,9 @@ void setup() {
 // ============================================================================
 // GATE 2: RING BUFFER, FFT (N=1024), AND FRAMED RAW BURST TRANSFER
 // ============================================================================
-#define GATE2_RING_CAP 1024U
+#define GATE2_RING_CAP 4096U
 #define GATE2_FFT_N 1024U
+static uint32_t s_targetRateHz = 8000UL;
 static int16_t s_ringX[GATE2_RING_CAP];
 static int16_t s_ringY[GATE2_RING_CAP];
 static int16_t s_ringZ[GATE2_RING_CAP];
@@ -1223,6 +1224,37 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
   s_lastFftUs = micros() - t0;
 }
 
+static void send_raw_packet(uint16_t burstId, uint16_t seq, uint16_t totalSeqs, uint32_t startIdx, uint16_t count, uint32_t dropped) {
+  uint8_t pkt[220];
+  pkt[0] = 0xAA; pkt[1] = 0x55; pkt[2] = 0x49; pkt[3] = 0x41; // Magic: AA 55 I A
+  pkt[4] = 1; // type=1 (raw burst)
+  uint8_t payLen = (uint8_t)(count * 6);
+  pkt[5] = payLen;
+  memcpy(&pkt[6], &burstId, 2);
+  memcpy(&pkt[8], &seq, 2);
+  memcpy(&pkt[10], &totalSeqs, 2);
+  uint16_t rate16 = (uint16_t)s_targetRateHz;
+  memcpy(&pkt[12], &rate16, 2);
+  uint16_t scale16 = 2000;
+  memcpy(&pkt[14], &scale16, 2);
+  memcpy(&pkt[16], &dropped, 4);
+  for (uint16_t i = 0; i < count; ++i) {
+    uint32_t idx = (startIdx + i) % GATE2_RING_CAP;
+    memcpy(&pkt[20 + i * 6], &s_ringX[idx], 2);
+    memcpy(&pkt[22 + i * 6], &s_ringY[idx], 2);
+    memcpy(&pkt[24 + i * 6], &s_ringZ[idx], 2);
+  }
+  uint32_t crc = crc32_ieee(pkt, 20 + payLen);
+  memcpy(&pkt[20 + payLen], &crc, 4);
+  size_t totalLen = 24 + payLen;
+  size_t cursor = 0;
+  while (cursor < totalLen && Bluefruit.connected() && bleuart.notifyEnabled()) {
+    size_t w = bleuart.write(&pkt[cursor], totalLen - cursor);
+    if (w == 0) break;
+    cursor += w;
+  }
+}
+
 static bool s_tputTestActive = false;
 static unsigned long s_tputStartMs = 0;
 static uint32_t s_tputSeq = 0;
@@ -1241,8 +1273,12 @@ static void processIncomingCommand(const char *cmdStr) {
   if (!rateKey) rateKey = strstr(cmdStr, "\"sampling_rate\":");
   if (rateKey) {
     long r = atol(rateKey + (strstr(rateKey, ":") - rateKey + 1));
-    if (r >= 1 && r <= 15000) {
+    if (r >= 1 && r <= 16000) {
       s_samplingRateHz = (uint32_t)r;
+      if (r >= 1000) {
+        s_targetRateHz = (uint32_t)r;
+        adxl_set_odr((uint16_t)s_targetRateHz);
+      }
       if (s_samplingRateHz <= 10) {
         s_sampleIntervalMs = 1000UL / s_samplingRateHz;
       } else if (s_samplingRateHz <= 50) {
@@ -1273,6 +1309,20 @@ static void processIncomingCommand(const char *cmdStr) {
     s_burstCyclePeriodMs = 300000UL;
   } else if (strstr(cmdStr, "continuous")) {
     s_dutyCycleMode = 0;
+  }
+
+  if (strstr(cmdStr, "RESEND ")) {
+    uint16_t reqBurst = 0, reqSeq = 0;
+    if (sscanf(cmdStr, "RESEND %hu %hu", &reqBurst, &reqSeq) == 2 && reqBurst == s_burstId) {
+      uint32_t burstSamples = (s_targetRateHz * 10UL < GATE2_RING_CAP) ? (s_targetRateHz * 10UL) : GATE2_RING_CAP;
+      uint16_t totalSeqs = (uint16_t)((burstSamples + 31U) / 32U);
+      if (reqSeq < totalSeqs) {
+        uint32_t off = (uint32_t)reqSeq * 32UL;
+        uint16_t cnt = (uint16_t)((burstSamples - off > 32UL) ? 32UL : (burstSamples - off));
+        send_raw_packet(s_burstId, reqSeq, totalSeqs, off, cnt, s_droppedSamples);
+      }
+    }
+    return;
   }
 
   // Look for throughput test mode
@@ -1425,17 +1475,39 @@ void loop() {
 
   if (s_isStreamingActive && inActiveWindow && !s_tputTestActive && s_adxl382Detected) {
     static uint32_t s_lastWinMs = 0;
-    if (now - s_lastWinMs >= 1000UL) {
+    static uint32_t s_lastBurstMs = 0;
+    uint32_t periodUs = 1000000UL / s_targetRateHz;
+
+    if (now - s_lastBurstMs >= 30000UL && bleuart.notifyEnabled()) {
+      s_lastBurstMs = now;
+      s_burstId++;
+      uint32_t burstSamples = (s_targetRateHz * 10UL < GATE2_RING_CAP) ? (s_targetRateHz * 10UL) : GATE2_RING_CAP;
+      s_ringHead = 0;
+      s_ringCount = 0;
+      uint32_t nextUs = micros();
+      for (uint32_t i = 0; i < burstSamples; ++i) {
+        while ((int32_t)(micros() - nextUs) < 0) {}
+        nextUs += periodUs;
+        gate2_sample_once();
+      }
+      uint16_t totalSeqs = (uint16_t)((burstSamples + 31U) / 32U);
+      for (uint16_t seq = 0; seq < totalSeqs && Bluefruit.connected() && bleuart.notifyEnabled(); ++seq) {
+        uint32_t off = (uint32_t)seq * 32UL;
+        uint16_t cnt = (uint16_t)((burstSamples - off > 32UL) ? 32UL : (burstSamples - off));
+        send_raw_packet(s_burstId, seq, totalSeqs, off, cnt, s_droppedSamples);
+      }
+    } else if (now - s_lastWinMs >= 1000UL) {
       s_lastWinMs = now;
       uint32_t winStartUs = micros();
       uint32_t nextUs = winStartUs;
       for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
         while ((int32_t)(micros() - nextUs) < 0) {}
-        nextUs += 125UL;
+        nextUs += periodUs;
         gate2_sample_once();
       }
       uint32_t winUs = micros() - winStartUs;
-      if (winUs < 121600UL || winUs > 134400UL) {
+      uint32_t expectedWinUs = GATE2_FFT_N * periodUs;
+      if (winUs < (expectedWinUs * 90UL) / 100UL || winUs > (expectedWinUs * 110UL) / 100UL) {
         s_invalidWindows++;
       } else if (bleuart.notifyEnabled()) {
         static bool s_loggedRaw8 = false;

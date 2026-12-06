@@ -11,6 +11,7 @@ Supports:
 """
 
 import time
+import os
 import json
 import random
 import math
@@ -18,6 +19,12 @@ import argparse
 import datetime
 import glob
 import asyncio
+import struct
+import zlib
+try:
+    from raw_writer import RawBurstWriter
+except ImportError:
+    from gateway.raw_writer import RawBurstWriter
 import paho.mqtt.client as mqtt
 
 from zoneinfo import ZoneInfo
@@ -32,6 +39,29 @@ NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 _active_streaming_nodes = set()
 _configured_sampling_rates = {}
 _latest_spectrum = {}
+_raw_burst_buffers = {}
+
+def _process_raw_frame(asset_id, frame_bytes, raw_dir):
+    if len(frame_bytes) < 24:
+        return
+    pay_len = frame_bytes[5]
+    if len(frame_bytes) < 24 + pay_len:
+        return
+    crc_calc = zlib.crc32(frame_bytes[:20 + pay_len]) & 0xFFFFFFFF
+    crc_recv = struct.unpack_from("<I", frame_bytes, 20 + pay_len)[0]
+    if crc_calc != crc_recv:
+        return
+    burst_id, seq, total_seqs, rate_hz, scale_lsb, dropped = struct.unpack_from("<HHHHHI", frame_bytes, 6)
+    key = (asset_id, burst_id)
+    entry = _raw_burst_buffers.setdefault(key, {"total": total_seqs, "rate": rate_hz, "scale": scale_lsb, "dropped": dropped, "frames": {}})
+    entry["frames"][seq] = bytes(frame_bytes[20:20 + pay_len])
+    if len(entry["frames"]) == total_seqs:
+        writer = RawBurstWriter(raw_dir, asset_id, rate_hz, 9.80665 / float(scale_lsb or 2000))
+        for s in range(total_seqs):
+            writer.write_samples(entry["frames"][s], dropped=dropped if s == 0 else 0)
+        writer.close()
+        del _raw_burst_buffers[key]
+        print(f"💾 [RAW BURST] Saved {asset_id} burst={burst_id} ({total_seqs} pkts @ {rate_hz} Hz) to {raw_dir}")
 
 def _handle_spectrum_packet(asset_id, spec, raw_dir):
     _latest_spectrum[asset_id] = {
@@ -654,7 +684,6 @@ def main():
     args = parser.parse_args()
 
     import uuid
-    import os
     random_suffix = uuid.uuid4().hex[:6]
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2, client_id=f"{args.gateway_id}-{args.asset or 'gw'}-{random_suffix}")
 
