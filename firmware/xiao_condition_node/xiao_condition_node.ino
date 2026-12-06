@@ -1068,40 +1068,20 @@ static void processIncomingCommand(const char *cmdStr) {
     s_dutyCycleMode = 0;
   }
 
+static bool s_tputTestActive = false;
+static unsigned long s_tputStartMs = 0;
+static uint32_t s_tputSeq = 0;
+static uint32_t s_tputUnsent = 0;
+
   // Look for throughput test mode
   if (strstr(cmdStr, "THROUGHPUT_TEST")) {
 #if HAS_BLE
     if (Bluefruit.connected() && bleuart.notifyEnabled()) {
       bleuart.println("{\"log\":\"FW v1-tput START\"}");
-      uint8_t pkt[240];
-      pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
-      uint32_t seq = 0;
-      uint32_t unsentWrites = 0;
-      unsigned long tStart = millis();
-      while (millis() - tStart < 60000UL && Bluefruit.connected()) {
-        memcpy(&pkt[4], &seq, 4);
-        memset(&pkt[8], (uint8_t)(seq & 0xFF), sizeof(pkt) - 8);
-        size_t offset = 0;
-        bool ok = true;
-        while (offset < sizeof(pkt) && Bluefruit.connected()) {
-          size_t chunk = (sizeof(pkt) - offset > 20) ? 20 : (sizeof(pkt) - offset);
-          size_t w = bleuart.write(&pkt[offset], chunk);
-          if (w == 0) {
-            unsentWrites++;
-            ok = false;
-            delay(2);
-            break;
-          }
-          offset += w;
-        }
-        if (ok && offset == sizeof(pkt)) {
-          seq++;
-        }
-        yield();
-      }
-      char summary[96];
-      snprintf(summary, sizeof(summary), "{\"log\":\"TPUT_DONE seq=%lu unsent=%lu\"}\n", (unsigned long)seq, (unsigned long)unsentWrites);
-      bleuart.print(summary);
+      s_tputTestActive = true;
+      s_tputStartMs = millis();
+      s_tputSeq = 0;
+      s_tputUnsent = 0;
     }
 #endif
     return;
@@ -1168,6 +1148,41 @@ void loop() {
 #endif
 
   unsigned long now = millis();
+
+#if HAS_BLE
+  if (s_tputTestActive) {
+    if (now - s_tputStartMs >= 60000UL || !Bluefruit.connected()) {
+      s_tputTestActive = false;
+      if (Bluefruit.connected() && bleuart.notifyEnabled()) {
+        char summary[96];
+        snprintf(summary, sizeof(summary), "{\"log\":\"TPUT_DONE seq=%lu unsent=%lu\"}\n", (unsigned long)s_tputSeq, (unsigned long)s_tputUnsent);
+        bleuart.print(summary);
+      }
+    } else if (bleuart.notifyEnabled()) {
+      uint8_t pkt[240];
+      pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
+      memcpy(&pkt[4], &s_tputSeq, 4);
+      memset(&pkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(pkt) - 8);
+      size_t offset = 0;
+      bool ok = true;
+      while (offset < sizeof(pkt) && Bluefruit.connected()) {
+        size_t chunk = (sizeof(pkt) - offset > 20) ? 20 : (sizeof(pkt) - offset);
+        size_t w = bleuart.write(&pkt[offset], chunk);
+        if (w == 0) {
+          s_tputUnsent++;
+          ok = false;
+          break;
+        }
+        offset += w;
+      }
+      if (ok && offset == sizeof(pkt)) {
+        s_tputSeq++;
+      }
+    }
+    yield();
+    return;
+  }
+#endif
 
   // Handle duty cycle schedule
   bool inActiveWindow = true;
