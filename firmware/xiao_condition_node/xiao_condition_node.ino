@@ -1183,9 +1183,10 @@ void loop() {
     uint16_t mtu = conn ? conn->getMtu() : 23;
     uint16_t interval_ms = conn ? (uint16_t)((conn->getConnectionInterval() * 125UL) / 100UL) : 0;
     uint8_t phy = conn ? conn->getPHY() : 0;
+    uint16_t dle = conn ? conn->getDataLength() : 0;
     char msg[128];
-    snprintf(msg, sizeof(msg), "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u\"}\n",
-             (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy);
+    snprintf(msg, sizeof(msg), "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u dle=%u\"}\n",
+             (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy, (unsigned)dle);
     if (Serial) Serial.print(msg);
     if (bleuart.notifyEnabled()) bleuart.print(msg);
   }
