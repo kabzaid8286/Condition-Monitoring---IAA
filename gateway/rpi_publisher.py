@@ -31,6 +31,7 @@ NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 # Strict Admin Control: Nodes do NOT stream packets until admin explicitly starts them in Test Design
 _active_streaming_nodes = set()
 _configured_sampling_rates = {}
+_latest_spectrum = {}
 _configured_duty_cycles = {}
 _duty_cycle_start = {}
 _asset_to_ble_address = {}
@@ -501,6 +502,17 @@ async def run_serial_worker(mqtt_client, args):
                 if line_str.startswith("{") and line_str.endswith("}"):
                     try:
                         data = json.loads(line_str)
+                        if "spec_hz" in data and "bins" in data:
+                            _latest_spectrum[asset_id] = {
+                                "spec_hz": int(data["spec_hz"]),
+                                "meas_hz": int(data.get("meas_hz", data["spec_hz"])),
+                                "rms": float(data.get("rms", 0.0)),
+                                "peak": float(data.get("peak", 0.0)),
+                                "fft_us": int(data.get("fft_us", 0)),
+                                "drop": int(data.get("drop", 0)),
+                                "bins": data["bins"],
+                            }
+                            continue
                         if data.get("burst_state") == "sleep":
                             continue
 
@@ -556,6 +568,8 @@ async def run_serial_worker(mqtt_client, args):
                             "sample_rate_hz": kinematics["sample_rate_hz"],
                             "burst_state": str(data.get("burst_state", "active"))
                         }
+                        if asset_id in _latest_spectrum:
+                            readings["spectrum"] = _latest_spectrum[asset_id]
 
                         topic = f"sensors/{asset_id}/telemetry"
                         payload = {

@@ -262,7 +262,8 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
                 motorLoad: Math.min(100, Math.round((rp / 3000) * 100)),
                 battery: item.battery_pct !== undefined ? item.battery_pct : 98,
                 sampleRateHz: item.sample_rate_hz || 12800,
-                burstState: burstSt
+                burstState: burstSt,
+                spectrum: item.spectrum || null
               };
 
               assetKpisMapRef.current[incomingId] = nextKpis;

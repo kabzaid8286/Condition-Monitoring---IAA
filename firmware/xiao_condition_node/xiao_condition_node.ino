@@ -148,6 +148,7 @@ static bool s_ads1220Detected = false;
 
 #define ADXL38X_OP_MODE 0x26
 #define ADXL38X_DIG_EN 0x27
+#define ADXL38X_FILTER_CTL 0x28
 #define ADXL38X_REG_RESET 0x2A
 
 // ============================================================================
@@ -1036,6 +1037,123 @@ void setup() {
 // Allows changing sampling rate (1-15000 Hz) and duty cycle on the fly!
 // ============================================================================
 
+// ============================================================================
+// GATE 2: RING BUFFER, FFT (N=1024), AND FRAMED RAW BURST TRANSFER
+// ============================================================================
+#define GATE2_RING_CAP 12800U
+#define GATE2_FFT_N 1024U
+static int16_t s_ringX[GATE2_RING_CAP];
+static int16_t s_ringY[GATE2_RING_CAP];
+static int16_t s_ringZ[GATE2_RING_CAP];
+static volatile uint32_t s_ringHead = 0;
+static volatile uint32_t s_ringCount = 0;
+static volatile uint32_t s_droppedSamples = 0;
+static uint32_t s_measuredRateHz = 0;
+static uint32_t s_lastFftUs = 0;
+static uint16_t s_burstId = 0;
+
+static float s_fftRe[GATE2_FFT_N];
+static float s_fftIm[GATE2_FFT_N];
+
+static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
+  uint32_t crc = 0xFFFFFFFFUL;
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) {
+      crc = (crc & 1) ? ((crc >> 1) ^ 0xEDB88320UL) : (crc >> 1);
+    }
+  }
+  return crc ^ 0xFFFFFFFFUL;
+}
+
+static void adxl_set_odr(uint16_t rateHz) {
+  // ADXL382 FILTER_CTL (0x28): ODR[2:0] (unverified on silicon: 0x05=1k, 0x06=2k, 0x07=4k/8k/16k)
+  uint8_t odrBits = 0x07;
+  if (rateHz <= 1000) odrBits = 0x05;
+  else if (rateHz <= 2000) odrBits = 0x06;
+  adxl_write_reg(ADXL38X_FILTER_CTL, odrBits);
+}
+
+static void gate2_sample_once() {
+  uint8_t raw[6];
+  adxl_read_multi(ADXL38X_XDATA_H, raw, 6);
+  int16_t x = (int16_t)((raw[0] << 8) | raw[1]);
+  int16_t y = (int16_t)((raw[2] << 8) | raw[3]);
+  int16_t z = (int16_t)((raw[4] << 8) | raw[5]);
+  uint32_t idx = s_ringHead % GATE2_RING_CAP;
+  s_ringX[idx] = x;
+  s_ringY[idx] = y;
+  s_ringZ[idx] = z;
+  s_ringHead++;
+  if (s_ringCount < GATE2_RING_CAP) {
+    s_ringCount++;
+  } else {
+    s_droppedSamples++;
+  }
+}
+
+static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, uint8_t *binsOut, size_t numBins) {
+  uint32_t t0 = micros();
+  const float two_pi = 6.28318530718f;
+  uint32_t start = (s_ringHead >= GATE2_FFT_N) ? (s_ringHead - GATE2_FFT_N) : 0;
+  double mean = 0.0;
+  double sumSq = 0.0;
+  float maxAbs = 0.0f;
+  for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+    uint32_t idx = (start + i) % GATE2_RING_CAP;
+    float v = (float)s_ringZ[idx] * (9.80665f / 2000.0f);
+    s_fftRe[i] = v;
+    mean += v;
+  }
+  mean /= GATE2_FFT_N;
+  for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+    float ac = s_fftRe[i] - (float)mean;
+    sumSq += ac * ac;
+    if (fabsf(ac) > maxAbs) maxAbs = fabsf(ac);
+    float w = 0.5f * (1.0f - cosf(two_pi * i / (GATE2_FFT_N - 1)));
+    s_fftRe[i] = ac * w;
+    s_fftIm[i] = 0.0f;
+  }
+  *rmsOut = sqrtf((float)(sumSq / GATE2_FFT_N));
+  *peakOut = maxAbs;
+
+  uint32_t j = 0;
+  for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
+    if (i < j) {
+      float tr = s_fftRe[i]; s_fftRe[i] = s_fftRe[j]; s_fftRe[j] = tr;
+      float ti = s_fftIm[i]; s_fftIm[i] = s_fftIm[j]; s_fftIm[j] = ti;
+    }
+    uint32_t m = GATE2_FFT_N >> 1;
+    while (m >= 1 && j >= m) { j -= m; m >>= 1; }
+    j += m;
+  }
+  for (uint32_t len = 2; len <= GATE2_FFT_N; len <<= 1) {
+    float ang = -two_pi / len;
+    float wlen_re = cosf(ang), wlen_im = sinf(ang);
+    for (uint32_t i = 0; i < GATE2_FFT_N; i += len) {
+      float w_re = 1.0f, w_im = 0.0f;
+      uint32_t half = len >> 1;
+      for (uint32_t k = 0; k < half; ++k) {
+        float u_re = s_fftRe[i + k], u_im = s_fftIm[i + k];
+        float v_re = s_fftRe[i + k + half] * w_re - s_fftIm[i + k + half] * w_im;
+        float v_im = s_fftRe[i + k + half] * w_im + s_fftIm[i + k + half] * w_re;
+        s_fftRe[i + k] = u_re + v_re; s_fftIm[i + k] = u_im + v_im;
+        s_fftRe[i + k + half] = u_re - v_re; s_fftIm[i + k + half] = u_im - v_im;
+        float nr = w_re * wlen_re - w_im * wlen_im;
+        w_im = w_re * wlen_im + w_im * wlen_re;
+        w_re = nr;
+      }
+    }
+  }
+  const float scale = 4.0f / GATE2_FFT_N;
+  for (size_t b = 0; b < numBins && b < GATE2_FFT_N / 2; ++b) {
+    float mag = sqrtf(s_fftRe[b] * s_fftRe[b] + s_fftIm[b] * s_fftIm[b]) * scale;
+    int q = (int)(mag * 25.0f);
+    binsOut[b] = (uint8_t)(q > 255 ? 255 : (q < 0 ? 0 : q));
+  }
+  s_lastFftUs = micros() - t0;
+}
+
 static bool s_tputTestActive = false;
 static unsigned long s_tputStartMs = 0;
 static uint32_t s_tputSeq = 0;
@@ -1234,6 +1352,40 @@ void loop() {
       elapsed = 0;
     }
     inActiveWindow = (elapsed < s_burstActiveDurationMs);
+  }
+
+  if (s_isStreamingActive && inActiveWindow && !s_tputTestActive && s_adxl382Detected) {
+    static uint32_t s_lastSampleUs = 0;
+    static uint32_t s_rateWindowStartMs = 0;
+    static uint32_t s_rateSampleCount = 0;
+    static uint32_t s_lastSpecMs = 0;
+    uint32_t nowUs = micros();
+    if ((uint32_t)(nowUs - s_lastSampleUs) >= 125UL) {
+      s_lastSampleUs = nowUs;
+      gate2_sample_once();
+      s_rateSampleCount++;
+    }
+    if (now - s_rateWindowStartMs >= 1000UL) {
+      s_measuredRateHz = s_rateSampleCount;
+      s_rateSampleCount = 0;
+      s_rateWindowStartMs = now;
+    }
+    if (now - s_lastSpecMs >= 1000UL && s_ringCount >= GATE2_FFT_N && bleuart.notifyEnabled()) {
+      s_lastSpecMs = now;
+      float rmsZ = 0.0f, peakZ = 0.0f;
+      uint8_t bins[64];
+      gate2_compute_fft_1024(&rmsZ, &peakZ, bins, 64);
+      char specBuf[384];
+      int pos = snprintf(specBuf, sizeof(specBuf),
+                         "{\"spec_hz\":8000,\"meas_hz\":%lu,\"rms\":%.3f,\"peak\":%.3f,\"fft_us\":%lu,\"drop\":%lu,\"bins\":[",
+                         (unsigned long)s_measuredRateHz, rmsZ, peakZ,
+                         (unsigned long)s_lastFftUs, (unsigned long)s_droppedSamples);
+      for (int i = 0; i < 64 && pos < (int)sizeof(specBuf) - 8; ++i) {
+        pos += snprintf(specBuf + pos, sizeof(specBuf) - pos, "%s%u", (i ? "," : ""), (unsigned)bins[i]);
+      }
+      snprintf(specBuf + pos, sizeof(specBuf) - pos, "]}\n");
+      bleuart.print(specBuf);
+    }
   }
 
   if (s_isStreamingActive && inActiveWindow && (now - lastSampleTime >= s_sampleIntervalMs)) {

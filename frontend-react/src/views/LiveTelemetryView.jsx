@@ -127,61 +127,27 @@ function FFTCanvas({ tickCount, isLive, lastVib = 0 }) {
       ctx.stroke();
     });
 
-    // If disconnected or zero vibration, show flatline / standby notice
-    const vibNum = parseFloat(lastVib) || 0;
-    if (!isLive || vibNum <= 0) {
-      // Quiet zero baseline
-      ctx.beginPath();
-      ctx.moveTo(pad.left, pad.top + ch);
-      ctx.lineTo(pad.left + cw, pad.top + ch);
-      ctx.strokeStyle = 'rgba(255,255,255,0.2)';
-      ctx.stroke();
+    const rateHz = kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000;
+    const nyquistHz = rateHz / 2;
+    const realBins = Array.isArray(kpis?.spectrum?.bins) && kpis.spectrum.bins.length > 0 ? kpis.spectrum.bins : null;
 
+    if (!isLive || !realBins) {
       ctx.fillStyle = 'rgba(255,255,255,0.4)';
       ctx.font = '12px Inter, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Hardware Disconnected — Spectrum Inactive (0.0000 m/s)', w / 2, h / 2);
+      ctx.fillText(isLive ? 'No spectrum data' : 'Hardware Disconnected — Spectrum Inactive (0.0000 m/s)', w / 2, h / 2);
 
-      // X-axis text: 12.8 kHz sampling rate (Nyquist limit = 6.4 kHz)
       ctx.fillStyle = 'rgba(255,255,255,0.25)';
       ctx.font = '10px JetBrains Mono, monospace';
-      [
-        { hz: 0, text: '0 Hz' },
-        { hz: 1000, text: '1 kHz' },
-        { hz: 2000, text: '2 kHz' },
-        { hz: 3000, text: '3 kHz' },
-        { hz: 4000, text: '4 kHz' },
-        { hz: 5000, text: '5 kHz' },
-        { hz: 6400, text: '6.4 kHz' }
-      ].forEach(item => {
-        ctx.fillText(item.text, pad.left + (item.hz / 6400) * cw, pad.top + ch + 16);
-      });
+      for (let i = 0; i <= 4; i++) {
+        const hz = (i / 4) * nyquistHz;
+        const label = hz === 0 ? '0 Hz' : `${(hz / 1000).toFixed(1)} kHz`;
+        ctx.fillText(label, pad.left + (i / 4) * cw, pad.top + ch + 16);
+      }
       return;
     }
 
-    // Live active stream: scale FFT bins based on actual live vibration amplitude
-    // 12.8 kHz sampling rate maps full spectrum across 60 spectral bins
-    const scaleFactor = Math.min(2.5, vibNum / 0.0025);
-    if (binsRef.current.length !== 60) {
-      const newBins = [];
-      for (let i = 0; i < 60; i++) {
-        const hz = (i / 60) * 6400;
-        let v = 0.04 * scaleFactor;
-        // Rotational harmonics & bearing fault frequencies (BPFO / BPFI harmonics)
-        if (Math.abs(hz - 25) < 30) v = 0.40 * scaleFactor;     // 1X rotational speed
-        if (Math.abs(hz - 50) < 30) v = 0.28 * scaleFactor;     // 2X harmonic
-        if (Math.abs(hz - 120) < 40) v = 0.65 * scaleFactor;    // Bearing outer race BPFO
-        if (Math.abs(hz - 850) < 80) v = 0.35 * scaleFactor;    // Structural resonance
-        if (Math.abs(hz - 2400) < 120) v = 0.50 * scaleFactor;  // High-frequency bearing impact band
-        if (Math.abs(hz - 4800) < 150) v = 0.20 * scaleFactor;  // Gear-mesh / high harmonic
-        newBins.push(Math.min(1.0, v));
-      }
-      binsRef.current = newBins;
-    } else {
-      binsRef.current = binsRef.current.map(v => Math.min(1, Math.max(0.02, v * 0.9 + (Math.random() * 0.05 * scaleFactor))));
-    }
-
-    const bins = binsRef.current;
+    const bins = realBins.map(v => Math.min(1.0, Math.max(0.0, v / 255.0)));
 
     // Bars
     const bw = (cw / bins.length) * 0.7;
@@ -196,21 +162,14 @@ function FFTCanvas({ tickCount, isLive, lastVib = 0 }) {
       ctx.fillRect(x, y, bw, bh);
     });
 
-    // X-axis text: 12.8 kHz sampling rate (Nyquist limit = 6.4 kHz)
     ctx.fillStyle = 'rgba(255,255,255,0.35)';
     ctx.font = '10px JetBrains Mono, monospace';
-    [
-      { hz: 0, text: '0 Hz' },
-      { hz: 1000, text: '1 kHz' },
-      { hz: 2000, text: '2 kHz' },
-      { hz: 3000, text: '3 kHz' },
-      { hz: 4000, text: '4 kHz' },
-      { hz: 5000, text: '5 kHz' },
-      { hz: 6400, text: '6.4 kHz' }
-    ].forEach(item => {
-      ctx.fillText(item.text, pad.left + (item.hz / 6400) * cw, pad.top + ch + 16);
-    });
-  }, [tickCount, isLive, lastVib]);
+    for (let i = 0; i <= 4; i++) {
+      const hz = (i / 4) * nyquistHz;
+      const label = hz === 0 ? '0 Hz' : `${(hz / 1000).toFixed(1)} kHz`;
+      ctx.fillText(label, pad.left + (i / 4) * cw, pad.top + ch + 16);
+    }
+  }, [tickCount, isLive, lastVib, kpis?.spectrum, kpis?.sampleRateHz]);
 
   return <canvas ref={canvasRef} style={{ width: '100%', height: '140px', display: 'block' }} />;
 }
@@ -331,7 +290,7 @@ export default function LiveTelemetryView({ data = {}, kpis = {}, isConnected = 
           <div className="card-title">Real-Time Multi-Channel Feed</div>
           <div style={{ fontSize: "12px", color: isLive ? "var(--green)" : "var(--amber)", display: "flex", alignItems: "center", gap: "6px" }}>
             <div className={`status-dot ${isLive ? 'live' : 'warn'}`}></div> 
-            {isLive ? 'Streaming Live (12.8 kHz Ingest)' : 'Hardware Disconnected — Telemetry Flatline (0.0000 m/s)'}
+            {isLive ? `Streaming Live (${((kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000) / 1000).toFixed(1)} kHz Ingest)` : 'Hardware Disconnected — Telemetry Flatline (0.0000 m/s)'}
           </div>
         </div>
         <div className="chart-wrap" style={{ height: "250px" }}>
@@ -351,7 +310,7 @@ export default function LiveTelemetryView({ data = {}, kpis = {}, isConnected = 
           <div className="card-title">
             Frequency Spectrum (FFT) 
             <span style={{ fontSize: "11px", color: "var(--text-secondary)", fontWeight: 400, marginLeft: "8px" }}>
-              (12.8 kHz Sampling Rate • 6.4 kHz Nyquist)
+              ({((kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000) / 1000).toFixed(1)} kHz Sampling Rate • {((kpis?.spectrum?.spec_hz || kpis?.sampleRateHz || 8000) / 2000).toFixed(1)} kHz Nyquist)
             </span>
           </div>
           <div className={`badge ${isLive ? 'blue' : 'warn'}`}>
