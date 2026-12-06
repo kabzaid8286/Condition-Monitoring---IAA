@@ -82,6 +82,20 @@ int main() {
   }
   printf("Peak 1: bin=%d freq=%.2f Hz mag=%.3f (expected 250 Hz, 2.500)\n", b1, b1 * (fs / N), m1);
   printf("Peak 2: bin=%d freq=%.2f Hz mag=%.3f (expected 1750 Hz, 1.200)\n", b2, b2 * (fs / N), m2);
+
+  // Off-bin test: 1000.5 Hz (halfway between bin 128=1000.0 Hz and bin 129=1007.8125 Hz)
+  for (int i = 0; i < N; ++i) {
+    float t = i / fs;
+    sig[i] = 1.0f * sinf(2.0f * 3.14159265f * 1000.5f * t);
+  }
+  fft_radix2_real(sig.data(), N, mag.data());
+  int boff = 0;
+  float moff = 0.0f;
+  for (int i = 1; i < N / 2; ++i) {
+    if (mag[i] > moff) { moff = mag[i]; boff = i; }
+  }
+  printf("Off-bin 1000.5 Hz: bin=%d freq=%.2f Hz mag=%.3f (expected 1.000, error=%.1f%%)\n",
+         boff, boff * (fs / N), moff, (1.0f - moff) * 100.0f);
   return 0;
 }
 
