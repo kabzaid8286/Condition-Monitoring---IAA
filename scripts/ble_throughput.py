@@ -14,11 +14,13 @@ NUS_TX_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_RX_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
 FRAME_MAGIC = b"TPUT"
 FRAME_SIZE = 240
-NUM_REPEATS = 3
+SIZES = [244, 200, 100, 20]
 
 
-async def run_single_pass(run_idx: int):
-    print(f"\n=== Run {run_idx}/{NUM_REPEATS}: Scanning for IAA-* BLE device... ===")
+async def run_single_pass(run_idx: int, frame_size: int):
+    global FRAME_SIZE
+    FRAME_SIZE = frame_size
+    print(f"\n=== Size {frame_size} B (Run {run_idx}/{len(SIZES)}): Scanning for IAA-* BLE device... ===")
     devices = await BleakScanner.discover(timeout=8.0)
     target = next((d for d in devices if d.name and d.name.startswith("IAA-")), None)
     if not target:
@@ -77,10 +79,10 @@ async def run_single_pass(run_idx: int):
         await asyncio.sleep(3.0)
         mtu_after_3s = getattr(client, "mtu_size", None)
         print(f"MTU after 3s: {mtu_after_3s}")
-        print("Sending THROUGHPUT_TEST\\n and measuring for 60 s...")
+        print(f"Sending THROUGHPUT_TEST {frame_size}\\n and measuring for 60 s...")
         t_start_rx = time.monotonic()
         t0 = t_start_rx
-        await client.write_gatt_char(NUS_RX_UUID, b"THROUGHPUT_TEST\n", response=False)
+        await client.write_gatt_char(NUS_RX_UUID, f"THROUGHPUT_TEST {frame_size}\n".encode(), response=False)
         await asyncio.sleep(60.0)
         elapsed = time.monotonic() - t0
         await asyncio.sleep(1.0)
@@ -90,7 +92,9 @@ async def run_single_pass(run_idx: int):
         except Exception:
             pass
 
-    print("Per-second KB/s timeline:", [round(b / 1024.0, 2) for b in per_sec_bytes])
+    timeline = [round(b / 1024.0, 2) for b in per_sec_bytes]
+    peak_kbps = max(timeline) if timeline else 0.0
+    print("Per-second KB/s timeline:", timeline)
     print("Board logs:", board_logs)
 
     discarded_bytes += len(buf)
@@ -106,6 +110,7 @@ async def run_single_pass(run_idx: int):
     kbps = (bytes_received / 1024.0) / elapsed
     summary = {
         "run": run_idx,
+        "frame_size": frame_size,
         "device": target.name,
         "address": target.address,
         "mtu_initial": mtu_initial,
@@ -114,11 +119,13 @@ async def run_single_pass(run_idx: int):
         "bytes_received": bytes_received,
         "discarded_bytes": discarded_bytes,
         "sustained_kbps": round(kbps, 2),
+        "peak_kbps": peak_kbps,
         "frames_received": total_frames,
         "missing_seq_count": missing,
         "missing_pct": round(missing_pct, 3),
         "out_of_order_count": out_of_order,
         "board_logs": board_logs,
+        "timeline_kbps": timeline,
     }
     print(json.dumps(summary, indent=2))
     return summary
@@ -126,11 +133,11 @@ async def run_single_pass(run_idx: int):
 
 async def main():
     results = []
-    for i in range(1, NUM_REPEATS + 1):
-        res = await run_single_pass(i)
+    for i, sz in enumerate(SIZES, start=1):
+        res = await run_single_pass(i, sz)
         if res:
             results.append(res)
-        if i < NUM_REPEATS:
+        if i < len(SIZES):
             await asyncio.sleep(2.0)
 
     out_dir = os.path.expanduser("~/CM_Data")

@@ -993,7 +993,7 @@ void setup() {
   Bluefruit.Periph.setConnectCallback(connectCallback);
   Bluefruit.Periph.setDisconnectCallback(disconnectCallback);
 
-  Bluefruit.Periph.setConnIntervalMS(15, 30);
+  Bluefruit.Periph.setConnIntervalMS(15, 15);
   Bluefruit.Periph.setConnSlaveLatency(0);
   Bluefruit.Periph.setConnSupervisionTimeoutMS(4000);
 
@@ -1041,8 +1041,10 @@ static unsigned long s_tputStartMs = 0;
 static uint32_t s_tputSeq = 0;
 static uint32_t s_tputBytesAccepted = 0;
 static uint32_t s_tputBytesAttempted = 0;
+static uint32_t s_tputZeroWrites = 0;
 static uint16_t s_tputCursor = 0;
-static uint8_t s_tputPkt[240];
+static uint16_t s_tputFrameSize = 240;
+static uint8_t s_tputPkt[244];
 
 static void processIncomingCommand(const char *cmdStr) {
   if (!cmdStr || strlen(cmdStr) < 3) return;
@@ -1096,10 +1098,17 @@ static void processIncomingCommand(const char *cmdStr) {
       s_tputSeq = 0;
       s_tputBytesAccepted = 0;
       s_tputBytesAttempted = 0;
+      s_tputZeroWrites = 0;
       s_tputCursor = 0;
+      int reqSize = 240;
+      const char *sp = strchr(cmdStr, ' ');
+      if (sp) reqSize = atoi(sp + 1);
+      if (reqSize < 8) reqSize = 8;
+      if (reqSize > 244) reqSize = 244;
+      s_tputFrameSize = (uint16_t)reqSize;
       s_tputPkt[0] = 'T'; s_tputPkt[1] = 'P'; s_tputPkt[2] = 'U'; s_tputPkt[3] = 'T';
       memcpy(&s_tputPkt[4], &s_tputSeq, 4);
-      memset(&s_tputPkt[8], 0, sizeof(s_tputPkt) - 8);
+      memset(&s_tputPkt[8], 0, s_tputFrameSize - 8);
     }
 #endif
     return;
@@ -1187,24 +1196,29 @@ void loop() {
       if (Bluefruit.connected() && bleuart.notifyEnabled()) {
         char summary[128];
         snprintf(summary, sizeof(summary),
-                 "{\"log\":\"TPUT_DONE seq=%lu accepted=%lu attempted=%lu\"}\n",
-                 (unsigned long)s_tputSeq, (unsigned long)s_tputBytesAccepted, (unsigned long)s_tputBytesAttempted);
+                 "{\"log\":\"TPUT_DONE size=%u seq=%lu accepted=%lu attempted=%lu zero_writes=%lu\"}\n",
+                 (unsigned)s_tputFrameSize, (unsigned long)s_tputSeq,
+                 (unsigned long)s_tputBytesAccepted, (unsigned long)s_tputBytesAttempted,
+                 (unsigned long)s_tputZeroWrites);
         bleuart.print(summary);
       }
     } else if (bleuart.notifyEnabled()) {
-      size_t remaining = sizeof(s_tputPkt) - s_tputCursor;
+      size_t remaining = s_tputFrameSize - s_tputCursor;
       s_tputBytesAttempted += remaining;
       size_t w = bleuart.write(&s_tputPkt[s_tputCursor], remaining);
-      s_tputBytesAccepted += w;
-      s_tputCursor += w;
-      if (s_tputCursor >= sizeof(s_tputPkt)) {
-        s_tputSeq++;
-        s_tputCursor = 0;
-        memcpy(&s_tputPkt[4], &s_tputSeq, 4);
-        memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(s_tputPkt) - 8);
+      if (w == 0) {
+        s_tputZeroWrites++;
+      } else {
+        s_tputBytesAccepted += w;
+        s_tputCursor += w;
+        if (s_tputCursor >= s_tputFrameSize) {
+          s_tputSeq++;
+          s_tputCursor = 0;
+          memcpy(&s_tputPkt[4], &s_tputSeq, 4);
+          memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF), s_tputFrameSize - 8);
+        }
       }
     }
-    yield();
     return;
   }
 #endif
