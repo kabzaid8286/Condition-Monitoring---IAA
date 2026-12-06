@@ -871,11 +871,26 @@ static const char *g_effectiveAssetName = ASSET_NAME;
 #if HAS_BLE
 
 void connectCallback(uint16_t conn_handle) {
+  BLEConnection *conn = Bluefruit.Connection(conn_handle);
+  uint16_t mtu = 23;
+  uint16_t interval_ms = 0;
+  uint8_t phy = 0;
+  if (conn) {
+    conn->requestMtuExchange(247);
+    conn->requestDataLengthUpdate();
+    conn->requestPHY(BLE_GAP_PHY_2MBPS);
+    mtu = conn->getMtu();
+    interval_ms = (uint16_t)((conn->getConnectionInterval() * 125UL) / 100UL);
+    phy = conn->getPHY();
+  }
+  char msg[128];
+  snprintf(msg, sizeof(msg), "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u\"}\n",
+           (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy);
   if (Serial) {
-    Serial.println("{\"log\":\"[BLE] Central connected! FW v1-tput\"}");
+    Serial.print(msg);
   }
   if (bleuart.notifyEnabled()) {
-    bleuart.println("{\"log\":\"FW v1-tput\"}");
+    bleuart.print(msg);
   }
 }
 
@@ -1026,6 +1041,11 @@ void setup() {
 // Allows changing sampling rate (1-15000 Hz) and duty cycle on the fly!
 // ============================================================================
 
+static bool s_tputTestActive = false;
+static unsigned long s_tputStartMs = 0;
+static uint32_t s_tputSeq = 0;
+static uint32_t s_tputUnsent = 0;
+
 static void processIncomingCommand(const char *cmdStr) {
   if (!cmdStr || strlen(cmdStr) < 3) return;
 
@@ -1067,11 +1087,6 @@ static void processIncomingCommand(const char *cmdStr) {
   } else if (strstr(cmdStr, "continuous")) {
     s_dutyCycleMode = 0;
   }
-
-static bool s_tputTestActive = false;
-static unsigned long s_tputStartMs = 0;
-static uint32_t s_tputSeq = 0;
-static uint32_t s_tputUnsent = 0;
 
   // Look for throughput test mode
   if (strstr(cmdStr, "THROUGHPUT_TEST")) {
@@ -1163,20 +1178,15 @@ void loop() {
       pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
       memcpy(&pkt[4], &s_tputSeq, 4);
       memset(&pkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(pkt) - 8);
-      size_t offset = 0;
-      bool ok = true;
-      while (offset < sizeof(pkt) && Bluefruit.connected()) {
-        size_t chunk = (sizeof(pkt) - offset > 20) ? 20 : (sizeof(pkt) - offset);
-        size_t w = bleuart.write(&pkt[offset], chunk);
-        if (w == 0) {
+      if (bleuart.availableForWrite() >= (int)sizeof(pkt)) {
+        size_t w = bleuart.write(pkt, sizeof(pkt));
+        if (w == sizeof(pkt)) {
+          s_tputSeq++;
+        } else {
           s_tputUnsent++;
-          ok = false;
-          break;
         }
-        offset += w;
-      }
-      if (ok && offset == sizeof(pkt)) {
-        s_tputSeq++;
+      } else {
+        s_tputUnsent++;
       }
     }
     yield();
