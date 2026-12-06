@@ -148,8 +148,9 @@ static bool s_ads1220Detected = false;
 
 #define ADXL38X_OP_MODE 0x26
 #define ADXL38X_DIG_EN 0x27
-#define ADXL38X_FILTER_CTL 0x28
 #define ADXL38X_REG_RESET 0x2A
+#define ADXL38X_TRIG_CFG 0x49
+#define ADXL38X_FILTER 0x50
 
 // ============================================================================
 // ADXL382 BIT-BANGED SPI
@@ -1104,11 +1105,15 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
 }
 
 static void adxl_set_odr(uint16_t rateHz) {
-  // ADXL382 FILTER_CTL (0x28): ODR[2:0] (unverified on silicon: 0x05=1k, 0x06=2k, 0x07=4k/8k/16k)
-  uint8_t odrBits = 0x07;
-  if (rateHz <= 1000) odrBits = 0x05;
-  else if (rateHz <= 2000) odrBits = 0x06;
-  adxl_write_reg(ADXL38X_FILTER_CTL, odrBits);
+  // Datasheet Table 16 & 67: transition through Standby (0x26 = 0x00)
+  // HP (0x0C) = 16 kHz ODR / 8 kHz BW; RBW (0x08) = 8 kHz ODR / 4 kHz BW; LP (0x04) = 4 kHz ODR / 2 kHz BW
+  adxl_write_reg(ADXL38X_OP_MODE, 0x00);
+  delay(2);
+  uint8_t opMode = 0x08; // 8 kHz (RBW)
+  if (rateHz >= 16000) opMode = 0x0C;      // 16 kHz (HP)
+  else if (rateHz <= 4000) opMode = 0x04;  // 4 kHz (LP)
+  adxl_write_reg(ADXL38X_OP_MODE, opMode);
+  delay(2); // Datasheet: 2 ms settle time after entering measurement mode
 }
 
 static void gate2_sample_once() {
