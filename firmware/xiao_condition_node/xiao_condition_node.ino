@@ -1192,20 +1192,16 @@ void loop() {
         bleuart.print(summary);
       }
     } else if (bleuart.notifyEnabled()) {
-      int avail = bleuart.availableForWrite();
-      if (avail > 0) {
-        size_t remaining = sizeof(s_tputPkt) - s_tputCursor;
-        size_t toWrite = ((size_t)avail < remaining) ? (size_t)avail : remaining;
-        s_tputBytesAttempted += toWrite;
-        size_t w = bleuart.write(&s_tputPkt[s_tputCursor], toWrite);
-        s_tputBytesAccepted += w;
-        s_tputCursor += w;
-        if (s_tputCursor >= sizeof(s_tputPkt)) {
-          s_tputSeq++;
-          s_tputCursor = 0;
-          memcpy(&s_tputPkt[4], &s_tputSeq, 4);
-          memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(s_tputPkt) - 8);
-        }
+      size_t remaining = sizeof(s_tputPkt) - s_tputCursor;
+      s_tputBytesAttempted += remaining;
+      size_t w = bleuart.write(&s_tputPkt[s_tputCursor], remaining);
+      s_tputBytesAccepted += w;
+      s_tputCursor += w;
+      if (s_tputCursor >= sizeof(s_tputPkt)) {
+        s_tputSeq++;
+        s_tputCursor = 0;
+        memcpy(&s_tputPkt[4], &s_tputSeq, 4);
+        memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF), sizeof(s_tputPkt) - 8);
       }
     }
     yield();
