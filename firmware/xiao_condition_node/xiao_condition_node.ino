@@ -1072,7 +1072,7 @@ static void processIncomingCommand(const char *cmdStr) {
   if (strstr(cmdStr, "THROUGHPUT_TEST")) {
 #if HAS_BLE
     if (Bluefruit.connected() && bleuart.notifyEnabled()) {
-      bleuart.println("{\"log\":\"FW v1-tput\"}");
+      bleuart.println("{\"log\":\"FW v1-tput START\"}");
       uint8_t pkt[240];
       pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
       uint32_t seq = 0;
@@ -1081,11 +1081,21 @@ static void processIncomingCommand(const char *cmdStr) {
       while (millis() - tStart < 60000UL && Bluefruit.connected()) {
         memcpy(&pkt[4], &seq, 4);
         memset(&pkt[8], (uint8_t)(seq & 0xFF), sizeof(pkt) - 8);
-        size_t written = bleuart.write(pkt, sizeof(pkt));
-        if (written == sizeof(pkt)) {
+        size_t offset = 0;
+        bool ok = true;
+        while (offset < sizeof(pkt) && Bluefruit.connected()) {
+          size_t chunk = (sizeof(pkt) - offset > 20) ? 20 : (sizeof(pkt) - offset);
+          size_t w = bleuart.write(&pkt[offset], chunk);
+          if (w == 0) {
+            unsentWrites++;
+            ok = false;
+            delay(2);
+            break;
+          }
+          offset += w;
+        }
+        if (ok && offset == sizeof(pkt)) {
           seq++;
-        } else {
-          unsentWrites++;
         }
         yield();
       }
