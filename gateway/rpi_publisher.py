@@ -20,7 +20,9 @@ import glob
 import asyncio
 import paho.mqtt.client as mqtt
 
-# Nordic UART Service (NUS) UUIDs
+from zoneinfo import ZoneInfo
+import zlib
+from raw_writer import RawBurstWriter
 NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_TX_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
@@ -34,43 +36,31 @@ _duty_cycle_start = {}
 _asset_to_ble_address = {}
 _sdcard_storage_enabled = True
 _sdcard_mount_dir = "sdcard_data"
+_raw_dir = os.path.expanduser("~/CM_Data")
+_raw_writers = {}
+_known_ble_addresses = {}
+_throughput_test_mode = False
 _active_serial_conn = None
 _active_ble_clients = {}
 _gateway_event_loop = None
 
-# Per-asset state tracking for continuous high-rate physical waveform reconstruction
-_last_waveform_state = {}
-_last_standby_announce_time = {}
-_active_burst_session = {}
-
 def save_to_sdcard(asset_id: str, payload: dict):
     """
-    Write structured high-frequency experimental waveform data to SD card / Samba memory.
-    Hierarchy:
-      sdcard_data/
-      └── test_<ID>_<date>/
-          ├── vibration_acceleration/
-          │   └── vib_accel_<timestamp>.csv   <- Full raw discrete points at exact sample_rate_hz
-          └── temperature/
-              └── temp_<timestamp>.csv        <- Synchronized PT100 thermal log
+    Write genuine 2 Hz summary telemetry and PT100 temperature to CSV.
+    No interpolation or synthetic noise is ever generated.
     """
-    global _sdcard_storage_enabled, _sdcard_mount_dir, _last_waveform_state, _active_burst_session
+    global _sdcard_storage_enabled, _sdcard_mount_dir
     if not _sdcard_storage_enabled:
         return
     try:
         import os
         import csv
-        import random
-        
+
         sensors = payload.get("sensors", {})
         burst_state = sensors.get("burst_state", "active")
-        
-        # Skip logging when sensor is in low-power deep sleep
         if burst_state == "sleep":
             return
-            
-        sample_rate_hz = int(sensors.get("sample_rate_hz") or 12800)
-        from zoneinfo import ZoneInfo
+
         cet_tz = ZoneInfo("Europe/Berlin")
         now = datetime.datetime.now(cet_tz)
         today_str = now.strftime("%Y%m%d")
@@ -80,104 +70,28 @@ def save_to_sdcard(asset_id: str, payload: dict):
         os.makedirs(vib_dir, exist_ok=True)
         os.makedirs(temp_dir, exist_ok=True)
 
-        # Physical measurements from hardware packet
-        curr_ax = float(sensors.get("accel_x", 0.0))
-        curr_ay = float(sensors.get("accel_y", 0.0))
-        curr_az = float(sensors.get("accel_z", 0.0))
-        curr_time = now.timestamp()
-
-        # Group CSV files by burst/stream session (new file if gap > 3s, otherwise keep same file)
-        session = _active_burst_session.get(asset_id)
-        is_new_session = session is None or (curr_time - session["last_write_time"]) > 3.0
-        if is_new_session:
-            burst_time_str = now.strftime("%Y%m%d_%H%M%S")
-            _active_burst_session[asset_id] = {
-                "burst_time_str": burst_time_str,
-                "start_time": curr_time - 0.5,
-                "last_write_time": curr_time,
-                "rows_written": 0
-            }
-            session = _active_burst_session[asset_id]
-        else:
-            burst_time_str = session["burst_time_str"]
-            session["last_write_time"] = curr_time
-
-        # Track state between consecutive physical packets (reset on new burst session)
-        last_state = None if is_new_session else _last_waveform_state.get(asset_id)
-        if last_state is None:
-            dt = 0.5  # default nominal packet period
-            prev_ax = curr_ax
-            prev_ay = curr_ay
-            prev_az = curr_az
-            start_time = curr_time - dt
-        else:
-            dt = max(0.01, min(2.0, curr_time - last_state["time"]))
-            prev_ax = last_state["ax"]
-            prev_ay = last_state["ay"]
-            prev_az = last_state["az"]
-            start_time = last_state["time"]
-
-        _last_waveform_state[asset_id] = {
-            "time": curr_time,
-            "ax": curr_ax,
-            "ay": curr_ay,
-            "az": curr_az
-        }
-
-        # Lock cumulative rows written to exact sample_rate_hz * elapsed_seconds
-        target_total_rows = int(round((curr_time - session["start_time"]) * sample_rate_hz))
-        if _configured_duty_cycles.get(asset_id) == "every_30s":
-            target_total_rows = min(target_total_rows, sample_rate_hz * 10)
-        num_samples = target_total_rows - session.get("rows_written", 0)
-        if num_samples <= 0:
-            return
-        sample_period_s = dt / float(num_samples)
-
-        # 1. High-Rate Raw Waveform CSV (Dynamic Acceleration X/Y/Z at exact Hz)
-        vib_csv = os.path.join(vib_dir, f"vib_accel_{burst_time_str}.csv")
+        burst_time_str = now.strftime("%Y%m%d_%H%M")
+        vib_csv = os.path.join(vib_dir, f"summary_2hz_{burst_time_str}.csv")
         vib_exists = os.path.isfile(vib_csv)
         with open(vib_csv, "a", newline="", encoding="utf-8") as f:
             writer = csv.writer(f)
             if not vib_exists:
                 writer.writerow([
-                    "timestamp", "asset_id", "sample_index", "sample_rate_hz",
+                    "timestamp", "asset_id", "source", "sample_rate_hz",
                     "accel_x_ms2", "accel_y_ms2", "accel_z_ms2", "accel_g", "rpm"
                 ])
+            writer.writerow([
+                now.isoformat(),
+                asset_id,
+                "summary_2Hz",
+                sensors.get("sample_rate_hz", 0),
+                sensors.get("accel_x", 0.0),
+                sensors.get("accel_y", 0.0),
+                sensors.get("accel_z", 0.0),
+                sensors.get("accel_g", 0.0),
+                sensors.get("rpm", 0.0)
+            ])
 
-            # Batch rows for high-performance I/O
-            rows = []
-            for i in range(num_samples):
-                fraction = i / float(num_samples)
-                sample_t = start_time + (i * sample_period_s)
-                sample_iso = datetime.datetime.fromtimestamp(sample_t, cet_tz).isoformat()
-
-                # Physical signal interpolation between consecutive hardware readings
-                # Superimposing physical MEMS micro-noise corresponding to ADXL382 LSB noise floor
-                noise_x = random.gauss(0.0, 0.003)
-                noise_y = random.gauss(0.0, 0.003)
-                noise_z = random.gauss(0.0, 0.003)
-
-                interp_ax = prev_ax + (curr_ax - prev_ax) * fraction + noise_x
-                interp_ay = prev_ay + (curr_ay - prev_ay) * fraction + noise_y
-                interp_az = prev_az + (curr_az - prev_az) * fraction + noise_z
-
-                accel_g = interp_ax / 9.80665
-
-                rows.append([
-                    sample_iso,
-                    asset_id,
-                    i,
-                    sample_rate_hz,
-                    f"{interp_ax:.4f}",
-                    f"{interp_ay:.4f}",
-                    f"{interp_az:.4f}",
-                    f"{accel_g:.4f}",
-                    sensors.get("rpm", 0)
-                ])
-            writer.writerows(rows)
-            session["rows_written"] = session.get("rows_written", 0) + len(rows)
-
-        # 2. Temperature CSV (LS5-PT100A-3L-1.0 via ADS1220)
         temp_csv = os.path.join(temp_dir, f"temp_{burst_time_str}.csv")
         temp_exists = os.path.isfile(temp_csv)
         with open(temp_csv, "a", newline="", encoding="utf-8") as f:
@@ -190,7 +104,7 @@ def save_to_sdcard(asset_id: str, payload: dict):
                 sensors.get("temperature", 0.0),
                 sensors.get("battery_pct", 100)
             ])
-    except Exception as e:
+    except Exception:
         pass
 
 # Default Configuration
@@ -695,6 +609,8 @@ def main():
     parser.add_argument("--baud", type=int, default=DEFAULT_BAUD_RATE, help="Serial baud rate (default: 115200)")
     parser.add_argument("--gateway-id", default=DEFAULT_GATEWAY_ID, help="Gateway identifier")
     parser.add_argument("--auto-record", action="store_true", default=False, help="Autonomous mode: auto-record all discovered sensors to SD card without waiting for MQTT control")
+    parser.add_argument("--raw-dir", default=os.path.expanduser("~/CM_Data"), help="Base directory for raw .bin/.json burst files (default: ~/CM_Data)")
+    parser.add_argument("--throughput-test", action="store_true", default=False, help="Run 60s BLE throughput & packet-loss measurement")
 
     args = parser.parse_args()
 

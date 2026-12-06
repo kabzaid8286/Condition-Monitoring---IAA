@@ -495,29 +495,21 @@ export default function TestDesignView({ activeAsset, setActiveAsset }) {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                   <label style={{ fontSize: '13px', fontWeight: 500, color: 'var(--text-secondary)' }}>Sampling Rate (Hz)</label>
-                  <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--accent)' }}>{currentParams.samplingRate || 12800} Hz</span>
+                  <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--accent)' }}>{currentParams.samplingRate || 8000} Hz</span>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 140px', gap: '12px', alignItems: 'center' }}>
-                  <input 
-                    type="range" 
-                    min="1" 
-                    max="15000" 
-                    step="100" 
-                    value={currentParams.samplingRate || 12800} 
-                    onChange={(e) => handleParamChange('samplingRate', Number(e.target.value))} 
-                    style={{ accentColor: 'var(--accent)', cursor: 'pointer' }}
-                  />
-                  <input 
-                    type="number" 
-                    min="1" 
-                    max="15000" 
-                    value={currentParams.samplingRate || 12800} 
-                    onChange={(e) => handleParamChange('samplingRate', Math.max(1, Math.min(15000, Number(e.target.value))))} 
-                    style={{ padding: '8px 10px', background: 'var(--bg-glass)', border: '1px solid var(--border)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '13px', textAlign: 'center' }}
-                  />
-                </div>
+                <select
+                  value={currentParams.samplingRate || 8000}
+                  onChange={(e) => handleParamChange('samplingRate', Number(e.target.value))}
+                  style={{ padding: '10px 12px', background: 'var(--bg-glass)', border: '1px solid var(--border)', borderRadius: '6px', color: 'var(--text-primary)', fontSize: '14px' }}
+                >
+                  <option value={1000}>1,000 Hz (ADXL382 Native ODR — 6 KB/s)</option>
+                  <option value={2000}>2,000 Hz (ADXL382 Native ODR — 12 KB/s)</option>
+                  <option value={4000}>4,000 Hz (ADXL382 Native ODR — 24 KB/s)</option>
+                  <option value={8000}>8,000 Hz (ADXL382 Native ODR — 48 KB/s)</option>
+                  <option value={16000}>16,000 Hz (ADXL382 Native Max ODR — 96 KB/s)</option>
+                </select>
                 <span style={{ fontSize: '11px', color: 'var(--text-muted)' }}>
-                  Configurable range: 1 Hz to 15,000 Hz. Adjusts sensor acquisition frequency and Nyquist bandwidth on the fly.
+                  Restricted to verified native ADXL382 Output Data Rates (ODRs).
                 </span>
               </div>
 
