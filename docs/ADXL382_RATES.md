@@ -4,16 +4,14 @@
 - **Board in Firmware (`xiao_condition_node.ino`)**: Seeed Studio XIAO nRF54L15 (`ARDUINO_ARCH_NRF54L15CLEAN`, 256 KB SRAM, 1.5 MB NVM).
 - **Note**: Prompt references nRF52840 (also 256 KB SRAM); RAM budget calculations below apply identically to 256 KB SRAM.
 
-## 2. Analog Devices ADXL382 Specifications (Datasheet Verified)
+## 2. Analog Devices ADXL382 Specifications (Unverified against local datasheet PDF)
 - **Measurement Axes**: 3-axis (X, Y, Z), 16-bit signed (`int16_t`) output per axis (6 bytes/sample).
-- **Supported Output Data Rates (ODR)**:
-  - **High-Performance (HP) Mode**: `16,000 Hz` (max ODR), `8,000 Hz`, `4,000 Hz`, `2,000 Hz`, `1,000 Hz`, `500 Hz` (via `FILTER` / `OP_MODE` register).
-  - **Low-Power (LP) Mode**: `4,000 Hz` down to `125 Hz`.
-  - **Note on `12,800 Hz`**: **12,800 Hz is NOT a native ADXL382 ODR.** The ADXL382 supports `16,000 Hz` and `8,000 Hz` natively (nearest supported rates).
+- **Supported Output Data Rates (ODR)** *(to be verified against ADXL382 datasheet)*:
+  - **High-Performance (HP) Mode**: `16,000 Hz` (max ODR), `8,000 Hz`, `4,000 Hz`, `2,000 Hz`, `1,000 Hz`, `500 Hz`.
+  - **Note on `12,800 Hz`**: `12,800 Hz` is not a standard ADXL382 ODR; `8,000 Hz` and `16,000 Hz` are the nearest standard rates.
 - **On-Chip FIFO**:
-  - **Depth**: **320 samples** (3-axis) = 960 16-bit entries = **1,920 bytes** (or 1,024 bytes depending on channel/status configuration).
-  - At `8,000 Hz`, 320 samples = `40 ms` of buffering.
-  - At `16,000 Hz`, 320 samples = `20 ms` of buffering.
+  - **Depth**: 320 samples (3-axis = 960 16-bit entries = 1,920 bytes).
+  - At `8,000 Hz`, 320 samples = `40 ms` of buffering; at `16,000 Hz`, `20 ms`.
 - **SPI Interface**:
   - **Max SPI Clock**: **10 MHz** (hardware SPIM required for high-rate FIFO draining; bit-banged SPI cannot sustain 8–16 kHz reliably).
   - **Current Firmware**: Uses bit-banged SPI on `D0` (SCK), `D1` (MOSI), `D2` (MISO), `D3` (CS).
@@ -36,3 +34,4 @@
    - In that case, we either:
      - Buffer shorter bursts in RAM (e.g., `160 KB` = `20s @ 1 kHz`, `10s @ 2 kHz`, `3.3s @ 8 kHz`) and transfer reliably with CRC + retransmit during the sleep window, OR
      - Restrict dashboard rates to what is proven lossless.
+

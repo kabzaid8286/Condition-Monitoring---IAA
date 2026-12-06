@@ -1065,6 +1065,26 @@ static void processIncomingCommand(const char *cmdStr) {
     s_dutyCycleMode = 0;
   }
 
+  // Look for throughput test mode
+  if (strstr(cmdStr, "THROUGHPUT_TEST")) {
+#if HAS_BLE
+    if (Bluefruit.connected() && bleuart.notifyEnabled()) {
+      uint8_t pkt[240];
+      pkt[0] = 'T'; pkt[1] = 'P'; pkt[2] = 'U'; pkt[3] = 'T';
+      uint32_t seq = 0;
+      unsigned long tStart = millis();
+      while (millis() - tStart < 60000UL && Bluefruit.connected()) {
+        memcpy(&pkt[4], &seq, 4);
+        memset(&pkt[8], (uint8_t)(seq & 0xFF), sizeof(pkt) - 8);
+        bleuart.write(pkt, sizeof(pkt));
+        seq++;
+        yield();
+      }
+    }
+#endif
+    return;
+  }
+
   // Look for streaming activation/pause
   if (strstr(cmdStr, "\"streaming\":false") || strstr(cmdStr, "\"active\":false")) {
     s_isStreamingActive = false;

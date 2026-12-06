@@ -11,11 +11,11 @@ from datetime import datetime, timezone
 
 RAW_MAGIC = b"IAA1"
 RAW_VERSION = 1
-# Fixed 64-byte header:
+# Fixed 68-byte header:
 # 4s magic, H version, H axes, I rate_hz, f scale_ms2_per_lsb, d start_time_unix,
 # Q sample_count, I dropped_count, 32s asset_id (utf-8 null-padded)
 HEADER_FMT = "<4sHHIfdQI32s"
-HEADER_SIZE = struct.calcsize(HEADER_FMT)  # 64 bytes
+HEADER_SIZE = struct.calcsize(HEADER_FMT)  # 68 bytes
 
 
 class RawBurstWriter:
@@ -96,3 +96,4 @@ class RawBurstWriter:
             json.dump(meta, jf, indent=2)
             jf.flush()
             os.fsync(jf.fileno())
+
