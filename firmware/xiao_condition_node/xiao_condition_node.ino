@@ -33,8 +33,8 @@
 #include <SPI.h>
 #include <Wire.h>
 #include <math.h>
-#include <stdio.h>
 #include <string.h>
+#include <stdio.h>
 
 #if defined(ARDUINO_ARCH_NRF54L15CLEAN)
 #include <nrf54l15_hal_ficr.h>
@@ -93,8 +93,8 @@ static BLEUart bleuart;
 #endif
 
 // ============================================================================
-// DYNAMIC RUNTIME SENSOR CONFIGURATION (Adjustable via Dashboard / Serial /
-// BLE) No re-flashing required!
+// DYNAMIC RUNTIME SENSOR CONFIGURATION (Adjustable via Dashboard / Serial / BLE)
+// No re-flashing required!
 // ============================================================================
 
 #define BAUD_RATE 115200
@@ -102,13 +102,11 @@ static BLEUart bleuart;
 // Dynamic sampling rate (Range: 1 Hz to 15,000 Hz)
 static uint32_t s_samplingRateHz = 12800;
 
-// Dynamic telemetry interval (calculated from sampling rate or explicit
-// command)
+// Dynamic telemetry interval (calculated from sampling rate or explicit command)
 static unsigned long s_sampleIntervalMs = 500UL;
 
 // Dynamic duty cycle configuration
-// 0 = continuous, 1 = 10s burst / 3s sleep, 2 = 10s burst / 5m sleep, 3 = 10s
-// burst / 30s window (20s sleep)
+// 0 = continuous, 1 = 10s burst / 3s sleep, 2 = 10s burst / 5m sleep, 3 = 10s burst / 30s window (20s sleep)
 static uint8_t s_dutyCycleMode = 0;
 static unsigned long s_burstActiveDurationMs = 10000UL;
 static unsigned long s_burstCyclePeriodMs = 30000UL;
@@ -164,15 +162,14 @@ static inline uint8_t adxl_spi_transfer(uint8_t data_out) {
   uint8_t data_in = 0;
 
   for (int i = 7; i >= 0; i--) {
-    digitalWrite(PIN_ADXL_MOSI, (data_out & (1 << i)) ? HIGH : LOW);
+    digitalWrite(PIN_ADXL_MOSI,
+                 (data_out & (1 << i)) ? HIGH : LOW);
 
-    for (volatile int d = 0; d < 8; d++)
-      __NOP();
+    for (volatile int d = 0; d < 8; d++) __NOP();
 
     digitalWrite(PIN_ADXL_SCK, HIGH);
 
-    for (volatile int d = 0; d < 8; d++)
-      __NOP();
+    for (volatile int d = 0; d < 8; d++) __NOP();
 
     if (digitalRead(PIN_ADXL_MISO)) {
       data_in |= (1 << i);
@@ -180,103 +177,74 @@ static inline uint8_t adxl_spi_transfer(uint8_t data_out) {
 
     digitalWrite(PIN_ADXL_SCK, LOW);
 
-    for (volatile int d = 0; d < 8; d++)
-      __NOP();
+    for (volatile int d = 0; d < 8; d++) __NOP();
   }
 
   return data_in;
 }
 
-#define USE_HW_SPI 0
-static const char *s_lastInitStep = "BOOT";
+#define USE_HW_SPI 1
 static char s_adxlDevidLog[96] = "";
-
-static bool s_adxlSpiActive = false;
-
-static void adxl_spi_acquire() {
-  if (!s_adxlSpiActive) {
-    SPI_HS.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
-    SPI_HS.begin();
-    s_adxlSpiActive = true;
-  }
-}
-
-static void adxl_spi_release() {
-  if (s_adxlSpiActive) {
-    adxl_spi_release();
-    s_adxlSpiActive = false;
-    pinMode(PIN_ADXL_SCK, OUTPUT);
-    pinMode(PIN_ADXL_MOSI, OUTPUT);
-    pinMode(PIN_ADXL_MISO, INPUT);
-  }
-}
 
 static uint8_t adxl_read_reg(uint8_t reg) {
 #if USE_HW_SPI
-  adxl_spi_acquire();
-  SPI_HS.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-  SPI_HS.transfer((reg << 1) | 0x01);
-  uint8_t val = SPI_HS.transfer(0x00);
+  SPI.transfer((reg << 1) | 0x01);
+  uint8_t val = SPI.transfer(0x00);
   digitalWrite(PIN_ADXL_CS, HIGH);
-  SPI_HS.endTransaction();
+  SPI.endTransaction();
   return val;
 #else
   digitalWrite(PIN_ADXL_CS, LOW);
-  for (volatile int d = 0; d < 8; d++)
-    __NOP();
+  for (volatile int d = 0; d < 8; d++) __NOP();
   adxl_spi_transfer((reg << 1) | 0x01);
   uint8_t val = adxl_spi_transfer(0x00);
   digitalWrite(PIN_ADXL_CS, HIGH);
-  for (volatile int d = 0; d < 8; d++)
-    __NOP();
+  for (volatile int d = 0; d < 8; d++) __NOP();
   return val;
 #endif
 }
 
 static void adxl_write_reg(uint8_t reg, uint8_t val) {
 #if USE_HW_SPI
-  adxl_spi_acquire();
-  SPI_HS.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-  SPI_HS.transfer((reg << 1) | 0x00);
-  SPI_HS.transfer(val);
+  SPI.transfer((reg << 1) | 0x00);
+  SPI.transfer(val);
   digitalWrite(PIN_ADXL_CS, HIGH);
-  SPI_HS.endTransaction();
+  SPI.endTransaction();
 #else
   digitalWrite(PIN_ADXL_CS, LOW);
-  for (volatile int d = 0; d < 8; d++)
-    __NOP();
+  for (volatile int d = 0; d < 8; d++) __NOP();
   adxl_spi_transfer((reg << 1) | 0x00);
   adxl_spi_transfer(val);
   digitalWrite(PIN_ADXL_CS, HIGH);
-  for (volatile int d = 0; d < 8; d++)
-    __NOP();
+  for (volatile int d = 0; d < 8; d++) __NOP();
 #endif
 }
 
-static void adxl_read_multi(uint8_t start_reg, uint8_t *dest, size_t count) {
+static void adxl_read_multi(uint8_t start_reg,
+                            uint8_t *dest,
+                            size_t count) {
 #if USE_HW_SPI
-  adxl_spi_acquire();
-  SPI_HS.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-  SPI_HS.transfer((start_reg << 1) | 0x01);
+  SPI.transfer((start_reg << 1) | 0x01);
   for (size_t i = 0; i < count; i++) {
-    dest[i] = SPI_HS.transfer(0x00);
+    dest[i] = SPI.transfer(0x00);
   }
   digitalWrite(PIN_ADXL_CS, HIGH);
-  SPI_HS.endTransaction();
+  SPI.endTransaction();
 #else
   digitalWrite(PIN_ADXL_CS, LOW);
-  for (volatile int d = 0; d < 8; d++)
-    __NOP();
+  for (volatile int d = 0; d < 8; d++) __NOP();
   adxl_spi_transfer((start_reg << 1) | 0x01);
   for (size_t i = 0; i < count; i++) {
     dest[i] = adxl_spi_transfer(0x00);
   }
   digitalWrite(PIN_ADXL_CS, HIGH);
-  for (volatile int d = 0; d < 8; d++)
-    __NOP();
+  for (volatile int d = 0; d < 8; d++) __NOP();
 #endif
 }
 
@@ -288,7 +256,8 @@ static inline uint8_t ads_spi_transfer(uint8_t data_out) {
   uint8_t data_in = 0;
 
   for (int i = 7; i >= 0; i--) {
-    digitalWrite(PIN_ADS_MOSI, (data_out & (1 << i)) ? HIGH : LOW);
+    digitalWrite(PIN_ADS_MOSI,
+                 (data_out & (1 << i)) ? HIGH : LOW);
 
     delayMicroseconds(4);
 
@@ -351,7 +320,9 @@ static uint8_t ads_read_reg(uint8_t reg) {
 // ============================================================================
 
 static float pt100ResistanceToTemperature(float resistance) {
-  if (!isfinite(resistance) || resistance < 18.0f || resistance > 400.0f) {
+  if (!isfinite(resistance) ||
+      resistance < 18.0f ||
+      resistance > 400.0f) {
     return -999.0f;
   }
 
@@ -366,31 +337,41 @@ static float pt100ResistanceToTemperature(float resistance) {
 
     if (temperature >= 0.0f) {
       calculatedResistance =
-          PT100_R0 * (1.0f + PT100_A * temperature + PT100_B * t2);
+          PT100_R0 *
+          (1.0f + PT100_A * temperature + PT100_B * t2);
 
-      derivative = PT100_R0 * (PT100_A + 2.0f * PT100_B * temperature);
+      derivative =
+          PT100_R0 *
+          (PT100_A + 2.0f * PT100_B * temperature);
     } else {
       calculatedResistance =
-          PT100_R0 * (1.0f + PT100_A * temperature + PT100_B * t2 +
-                      PT100_C * (temperature - 100.0f) * t3);
+          PT100_R0 *
+          (1.0f + PT100_A * temperature +
+           PT100_B * t2 +
+           PT100_C * (temperature - 100.0f) * t3);
 
-      derivative = PT100_R0 * (PT100_A + 2.0f * PT100_B * temperature +
-                               PT100_C * (4.0f * t3 - 300.0f * t2));
+      derivative =
+          PT100_R0 *
+          (PT100_A + 2.0f * PT100_B * temperature +
+           PT100_C * (4.0f * t3 - 300.0f * t2));
     }
 
-    if (!isfinite(derivative) || fabsf(derivative) < 1e-9f) {
+    if (!isfinite(derivative) ||
+        fabsf(derivative) < 1e-9f) {
       return -999.0f;
     }
 
-    float correction = (calculatedResistance - resistance) / derivative;
+    float correction =
+        (calculatedResistance - resistance) / derivative;
 
     temperature -= correction;
 
-    if (fabsf(correction) < 0.0001f)
-      break;
+    if (fabsf(correction) < 0.0001f) break;
   }
 
-  if (!isfinite(temperature) || temperature < -200.0f || temperature > 850.0f) {
+  if (!isfinite(temperature) ||
+      temperature < -200.0f ||
+      temperature > 850.0f) {
     return -999.0f;
   }
 
@@ -417,7 +398,10 @@ static int32_t readADS1220Raw() {
   digitalWrite(PIN_ADS_CS, HIGH);
   delayMicroseconds(10);
 
-  int32_t raw = ((int32_t)b0 << 16) | ((int32_t)b1 << 8) | (int32_t)b2;
+  int32_t raw =
+      ((int32_t)b0 << 16) |
+      ((int32_t)b1 << 8) |
+      (int32_t)b2;
 
   if (raw & 0x800000) {
     raw |= 0xFF000000;
@@ -431,7 +415,6 @@ static int32_t readADS1220Raw() {
 // ============================================================================
 
 static float readExternalPT100() {
-  adxl_spi_release();
   if (!s_ads1220Detected) {
     Serial.println("{\"log\":\"[ADS] Not detected\"}");
     return -999.0f;
@@ -460,9 +443,11 @@ static float readExternalPT100() {
 
   const float denominator = 4194304.0f * ADS1220_GAIN;
 
-  float rtdResistance = ((float)raw * PT100_RREF_OHMS) / denominator;
+  float rtdResistance =
+      ((float)raw * PT100_RREF_OHMS) / denominator;
 
-  float temperature = pt100ResistanceToTemperature(rtdResistance);
+  float temperature =
+      pt100ResistanceToTemperature(rtdResistance);
 
   Serial.print("{\"log\":\"[PT100] R0=0x");
   Serial.print(r0, HEX);
@@ -488,9 +473,7 @@ static float readExternalPT100() {
 // ============================================================================
 
 static float readADS1220InternalTemp() {
-  if (!s_ads1220Detected)
-    return -999.0f;
-  adxl_spi_release();
+  if (!s_ads1220Detected) return -999.0f;
 
   ads_write_reg(0x01, 0x02);
 
@@ -513,7 +496,8 @@ static float readADS1220InternalTemp() {
   ads_write_reg(0x01, 0x04);
   ads_send_cmd(0x08);
 
-  int16_t raw14 = (int16_t)(((uint16_t)msb << 8) | mid) >> 2;
+  int16_t raw14 =
+      (int16_t)(((uint16_t)msb << 8) | mid) >> 2;
 
   if (raw14 & 0x2000) {
     raw14 |= 0xC000;
@@ -521,7 +505,9 @@ static float readADS1220InternalTemp() {
 
   float tempInternal = (float)raw14 * 0.03125f;
 
-  if (tempInternal >= -40.0f && tempInternal <= 125.0f && raw14 != 0 &&
+  if (tempInternal >= -40.0f &&
+      tempInternal <= 125.0f &&
+      raw14 != 0 &&
       (raw14 & 0x3FFF) != 0x3FFF) {
     return tempInternal;
   }
@@ -537,8 +523,7 @@ static char g_uniqueId[28] = {0};
 static char g_friendlyName[48] = {0};
 
 const char *getUniqueBoardId() {
-  if (g_uniqueId[0] != '\0')
-    return g_uniqueId;
+  if (g_uniqueId[0] != '\0') return g_uniqueId;
 
 #if defined(ARDUINO_ARCH_NRF54L15CLEAN)
 
@@ -547,8 +532,10 @@ const char *getUniqueBoardId() {
   uint32_t high = (uint32_t)(devId >> 32);
   uint32_t low = (uint32_t)(devId & 0xFFFFFFFF);
 
-  snprintf(g_uniqueId, sizeof(g_uniqueId), "xiao-%04x%04x",
-           (unsigned int)(high & 0xFFFF), (unsigned int)(low & 0xFFFF));
+  snprintf(g_uniqueId, sizeof(g_uniqueId),
+           "xiao-%04x%04x",
+           (unsigned int)(high & 0xFFFF),
+           (unsigned int)(low & 0xFFFF));
 
 #elif defined(ESP32)
 
@@ -557,27 +544,32 @@ const char *getUniqueBoardId() {
   uint16_t high = (uint16_t)(chipid >> 32);
   uint32_t low = (uint32_t)chipid;
 
-  snprintf(g_uniqueId, sizeof(g_uniqueId), "xiao-%04x%04x",
-           (unsigned int)(high & 0xFFFF), (unsigned int)(low & 0xFFFF));
+  snprintf(g_uniqueId, sizeof(g_uniqueId),
+           "xiao-%04x%04x",
+           (unsigned int)(high & 0xFFFF),
+           (unsigned int)(low & 0xFFFF));
 
 #elif defined(ARDUINO_ARCH_RP2040)
 
   pico_unique_board_id_t pId;
   pico_get_unique_board_id(&pId);
 
-  snprintf(g_uniqueId, sizeof(g_uniqueId), "xiao-%02x%02x%02x%02x", pId.id[4],
-           pId.id[5], pId.id[6], pId.id[7]);
+  snprintf(g_uniqueId, sizeof(g_uniqueId),
+           "xiao-%02x%02x%02x%02x",
+           pId.id[4], pId.id[5], pId.id[6], pId.id[7]);
 
 #elif defined(ARDUINO_ARCH_SAMD)
 
   volatile uint32_t *p = (volatile uint32_t *)0x0080A00C;
 
-  snprintf(g_uniqueId, sizeof(g_uniqueId), "xiao-%04x",
+  snprintf(g_uniqueId, sizeof(g_uniqueId),
+           "xiao-%04x",
            (unsigned int)(*p & 0xFFFF));
 
 #else
 
-  snprintf(g_uniqueId, sizeof(g_uniqueId), "xiao-%04x",
+  snprintf(g_uniqueId, sizeof(g_uniqueId),
+           "xiao-%04x",
            (unsigned int)random(0x1000, 0xFFFF));
 
 #endif
@@ -586,8 +578,7 @@ const char *getUniqueBoardId() {
 }
 
 const char *getBoardFriendlyName(const char *uniqueId) {
-  if (g_friendlyName[0] != '\0')
-    return g_friendlyName;
+  if (g_friendlyName[0] != '\0') return g_friendlyName;
 
   const char *suffix = uniqueId;
 
@@ -598,19 +589,19 @@ const char *getBoardFriendlyName(const char *uniqueId) {
   char upperSuffix[24] = {0};
   size_t i = 0;
 
-  for (; suffix[i] != '\0' && i < sizeof(upperSuffix) - 1; i++) {
+  for (; suffix[i] != '\0' &&
+         i < sizeof(upperSuffix) - 1; i++) {
     char c = suffix[i];
 
-    if (c >= 'a' && c <= 'z')
-      c -= 32;
+    if (c >= 'a' && c <= 'z') c -= 32;
 
     upperSuffix[i] = c;
   }
 
   upperSuffix[i] = '\0';
 
-  snprintf(g_friendlyName, sizeof(g_friendlyName), "Sensor Node (%s)",
-           upperSuffix);
+  snprintf(g_friendlyName, sizeof(g_friendlyName),
+           "Sensor Node (%s)", upperSuffix);
 
   return g_friendlyName;
 }
@@ -653,7 +644,8 @@ static float readBatteryVoltage() {
   }
 
   // Official XIAO example voltage conversion.
-  g_batteryDividerVolts = (3.6f * (float)g_batteryRaw) / 1023.0f;
+  g_batteryDividerVolts =
+      (3.6f * (float)g_batteryRaw) / 1023.0f;
 
   // Board divider ratio is 2:1.
   g_batteryVoltage = g_batteryDividerVolts * 2.0f;
@@ -670,7 +662,9 @@ int readBatteryPercentage() {
   if (voltage >= 0.0f) {
 
     // Approximate mapping, not a calibrated fuel gauge.
-    pct = (int)(((voltage - 2.5f) / (3.3f - 2.5f)) * 100.0f);
+    pct = (int)(
+        ((voltage - 2.5f) / (3.3f - 2.5f)) * 100.0f
+    );
 
     pct = constrain(pct, 0, 100);
   }
@@ -711,7 +705,11 @@ static float s_gravX = 0.0f;
 static float s_gravY = 0.0f;
 static uint16_t s_gravSampleCount = 0;
 
-void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
+void readAllSensors(float &vx,
+                    float &vy,
+                    float &ax,
+                    float &ay,
+                    int &rpm,
                     float &temp) {
 
   uint8_t raw[8] = {0};
@@ -736,8 +734,7 @@ void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
     s_gravX = s_gravX * (1.0f - alpha) + raw_ax * alpha;
     s_gravY = s_gravY * (1.0f - alpha) + raw_ay * alpha;
   } else {
-    // Fast adaptive tilt filter: prevents tilting from permanently offsetting
-    // AC vibration
+    // Fast adaptive tilt filter: prevents tilting from permanently offsetting AC vibration
     s_gravX = 0.92f * s_gravX + 0.08f * raw_ax;
     s_gravY = 0.92f * s_gravY + 0.08f * raw_ay;
   }
@@ -749,8 +746,7 @@ void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
   ax = dynX;
   ay = dynY;
 
-  // Vibration velocity approximation at 25 Hz shaft frequency (ISO 10816: v =
-  // |a| / (2*pi*f))
+  // Vibration velocity approximation at 25 Hz shaft frequency (ISO 10816: v = |a| / (2*pi*f))
   const float twoPiF = 2.0f * 3.14159f * 25.0f;
   vx = fabsf(dynX) / twoPiF;
   vy = fabsf(dynY) / twoPiF;
@@ -758,8 +754,7 @@ void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
   // Shaft RPM is disabled for now (will be addressed in a future milestone)
   rpm = 0;
 
-  // PT100 temperature acquisition (with ADS1220 internal fallback & EMA
-  // smoothing).
+  // PT100 temperature acquisition (with ADS1220 internal fallback & EMA smoothing).
   float pt100 = readExternalPT100();
 
   if (pt100 >= -50.0f && pt100 <= 200.0f) {
@@ -767,8 +762,7 @@ void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
       s_smoothTemp = pt100;
       s_tempInitialized = true;
     } else {
-      s_smoothTemp = (TEMP_FILTER_ALPHA * pt100) +
-                     ((1.0f - TEMP_FILTER_ALPHA) * s_smoothTemp);
+      s_smoothTemp = (TEMP_FILTER_ALPHA * pt100) + ((1.0f - TEMP_FILTER_ALPHA) * s_smoothTemp);
     }
     temp = s_smoothTemp;
   } else {
@@ -779,13 +773,11 @@ void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
         s_smoothTemp = adsInternal;
         s_tempInitialized = true;
       } else {
-        s_smoothTemp = (TEMP_FILTER_ALPHA * adsInternal) +
-                       ((1.0f - TEMP_FILTER_ALPHA) * s_smoothTemp);
+        s_smoothTemp = (TEMP_FILTER_ALPHA * adsInternal) + ((1.0f - TEMP_FILTER_ALPHA) * s_smoothTemp);
       }
       temp = s_smoothTemp;
     } else if (s_tempInitialized && s_smoothTemp > -100.0f) {
-      // Retain last valid smoothed reading rather than zeroing out during
-      // transient spikes
+      // Retain last valid smoothed reading rather than zeroing out during transient spikes
       temp = s_smoothTemp;
     } else {
       temp = 25.0f;
@@ -797,12 +789,14 @@ void readAllSensors(float &vx, float &vy, float &ax, float &ay, int &rpm,
 // TELEMETRY FORMATTING
 // ============================================================================
 
-static void formatFloat(char *dest, size_t destSize, float val, int decimals) {
+static void formatFloat(char *dest,
+                        size_t destSize,
+                        float val,
+                        int decimals) {
 
   bool neg = (val < 0.0f);
 
-  if (neg)
-    val = -val;
+  if (neg) val = -val;
 
   int intPart = (int)val;
   float diff = val - (float)intPart;
@@ -821,15 +815,23 @@ static void formatFloat(char *dest, size_t destSize, float val, int decimals) {
   }
 
   if (neg) {
-    snprintf(dest, destSize, "-%d.%0*d", intPart, decimals, fracPart);
+    snprintf(dest, destSize, "-%d.%0*d",
+             intPart, decimals, fracPart);
   } else {
-    snprintf(dest, destSize, "%d.%0*d", intPart, decimals, fracPart);
+    snprintf(dest, destSize, "%d.%0*d",
+             intPart, decimals, fracPart);
   }
 }
 
-static void emitTelemetryPayload(const char *assetId, const char *assetName,
-                                 float vx, float vy, float ax, float ay,
-                                 float temp, int rpm, int battery) {
+static void emitTelemetryPayload(const char *assetId,
+                                 const char *assetName,
+                                 float vx,
+                                 float vy,
+                                 float ax,
+                                 float ay,
+                                 float temp,
+                                 int rpm,
+                                 int battery) {
 
   char strVx[12];
   char strVy[12];
@@ -846,14 +848,23 @@ static void emitTelemetryPayload(const char *assetId, const char *assetName,
   char buf[192];
 
   int n = snprintf(
-      buf, sizeof(buf),
+      buf,
+      sizeof(buf),
       "{\"id\":\"%s\",\"name\":\"%s\",\"vx\":%s,\"vy\":%s,"
       "\"ax\":%s,\"ay\":%s,\"t\":%s,\"rpm\":%d,\"bat\":%d,\"rate\":%lu}\n",
-      assetId, assetName, strVx, strVy, strAx, strAy, strTemp, rpm, battery,
-      (unsigned long)s_samplingRateHz);
+      assetId,
+      assetName,
+      strVx,
+      strVy,
+      strAx,
+      strAy,
+      strTemp,
+      rpm,
+      battery,
+      (unsigned long)s_samplingRateHz
+  );
 
-  if (n <= 0 || n >= (int)sizeof(buf))
-    return;
+  if (n <= 0 || n >= (int)sizeof(buf)) return;
 
   // USB Serial telemetry.
   if (Serial) {
@@ -895,8 +906,7 @@ void connectCallback(uint16_t conn_handle) {
   s_linkReportPending = true;
   s_linkConnectMs = millis();
   if (Serial) {
-    Serial.println(
-        "{\"log\":\"[BLE] Central connected, negotiating MTU/DLE/PHY...\"}");
+    Serial.println("{\"log\":\"[BLE] Central connected, negotiating MTU/DLE/PHY...\"}");
   }
 }
 
@@ -917,9 +927,6 @@ void disconnectCallback(uint16_t conn_handle, uint8_t reason) {
 void setup() {
 
   Serial.begin(BAUD_RATE);
-  Serial.println("{\"log\":\"INIT_STEP:SERIAL_OK\"}");
-  Serial.flush();
-  s_lastInitStep = "SERIAL_OK";
 
   // 1. Power sensor rails.
   pinMode(PIN_LOAD_SWITCH, OUTPUT);
@@ -940,8 +947,8 @@ void setup() {
   pinMode(PIN_ADXL_MOSI, OUTPUT);
   digitalWrite(PIN_ADXL_MOSI, LOW);
 
-  SPI_HS.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
-  SPI_HS.begin();
+  SPI.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
+  SPI.begin();
 
   pinMode(PIN_ADXL_MISO, INPUT);
 
@@ -956,8 +963,8 @@ void setup() {
   delay(5);
 
 #if USE_HW_SPI
-  SPI_HS.setPins(0, 2, 1, PIN_ADXL_CS);
-  SPI_HS.begin();
+  SPI.setPins(0, 2, 1, PIN_ADXL_CS);
+  SPI.begin();
 #endif
   adxl_write_reg(ADXL38X_OP_MODE, 0x0C);
   delay(200);
@@ -973,7 +980,7 @@ void setup() {
 
   // 4. Reset and configure ADS1220.
 #if USE_HW_SPI
-  adxl_spi_release();
+  SPI.end();
 #endif
   ads_send_cmd(0x06);
   delay(15);
@@ -1004,7 +1011,8 @@ void setup() {
   if (strcmp(g_effectiveAssetName, "auto") == 0 ||
       strlen(g_effectiveAssetName) == 0) {
 
-    g_effectiveAssetName = getBoardFriendlyName(g_effectiveAssetId);
+    g_effectiveAssetName =
+        getBoardFriendlyName(g_effectiveAssetId);
   }
 
   // 6. Initialize BLE.
@@ -1016,7 +1024,8 @@ void setup() {
 
   char bleAdvName[32];
 
-  snprintf(bleAdvName, sizeof(bleAdvName), "IAA-%s", g_effectiveAssetId);
+  snprintf(bleAdvName, sizeof(bleAdvName),
+           "IAA-%s", g_effectiveAssetId);
 
   Bluefruit.setName(bleAdvName);
   Bluefruit.setTxPower(4);
@@ -1033,7 +1042,8 @@ void setup() {
   Bluefruit.Advertising.clearData();
   Bluefruit.ScanResponse.clearData();
 
-  Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
+  Bluefruit.Advertising.addFlags(
+      BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
 
   Bluefruit.Advertising.addService(bleuart);
   Bluefruit.Advertising.addName();
@@ -1055,7 +1065,9 @@ void setup() {
     Serial.print(" (ID: ");
     Serial.print(g_effectiveAssetId);
 
-    Serial.println("). Starting continuous live telemetry...\"");
+    Serial.println(
+        "). Starting continuous live telemetry...\""
+    );
   }
 }
 
@@ -1095,19 +1107,15 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
 }
 
 static void adxl_set_odr(uint16_t rateHz) {
-  // Datasheet Table 16 & 67: transition through Standby (0x26 = 0x00),
-  // RANGE[7:6]=00 (+/-15g)
+  // Datasheet Table 16 & 67: transition through Standby (0x26 = 0x00), RANGE[7:6]=00 (+/-15g)
   adxl_write_reg(ADXL38X_OP_MODE, 0x00);
   delay(2);
   adxl_write_reg(ADXL38X_DIG_EN, 0x78);    // X, Y, Z + FIFO_EN (bit 3)
   adxl_write_reg(ADXL38X_FIFO_CFG0, 0x20); // FIFO_MODE = 0b10 (Stream)
-  adxl_write_reg(ADXL38X_FIFO_CFG1,
-                 48);    // Watermark = 48 words (16 XYZ samples)
+  adxl_write_reg(ADXL38X_FIFO_CFG1, 48);   // Watermark = 48 words (16 XYZ samples)
   uint8_t opMode = 0x08; // 8 kHz (RBW)
-  if (rateHz >= 16000)
-    opMode = 0x0C; // 16 kHz (HP)
-  else if (rateHz <= 4000)
-    opMode = 0x04; // 4 kHz (LP)
+  if (rateHz >= 16000) opMode = 0x0C;      // 16 kHz (HP)
+  else if (rateHz <= 4000) opMode = 0x04;  // 4 kHz (LP)
   adxl_write_reg(ADXL38X_OP_MODE, opMode);
   delay(2); // Datasheet: 2 ms settle time after entering measurement mode
 }
@@ -1118,9 +1126,8 @@ static void gate2_read_fifo_block(uint32_t targetSamples, uint32_t startIdx) {
   uint32_t tStart = micros();
   while (collected < targetSamples && (micros() - tStart) < 2000000UL) {
     uint8_t st0 = adxl_read_reg(ADXL38X_STATUS0);
-    if (st0 & 0x04)
-      s_fifoOverruns++; // FIFO_OVERRUN
-    if (st0 & 0x08) {   // FIFO_WATERMARK (16 XYZ samples = 96 bytes)
+    if (st0 & 0x04) s_fifoOverruns++; // FIFO_OVERRUN
+    if (st0 & 0x08) { // FIFO_WATERMARK (16 XYZ samples = 96 bytes)
       uint8_t buf[96];
       adxl_read_multi(ADXL38X_FIFO_DATA, buf, 96);
       for (int k = 0; k < 16 && collected < targetSamples; ++k) {
@@ -1155,8 +1162,7 @@ static void gate2_sample_once() {
 }
 
 static uint32_t s_invalidWindows = 0;
-static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
-                                   uint8_t *binsOut, size_t numBins) {
+static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut, uint8_t *binsOut, size_t numBins) {
   uint32_t t0 = micros();
   const float two_pi = 6.28318530718f;
   const float scale_ms2 = 9.80665f / 2000.0f; // ADXL382 +/-15g: 2000 LSB/g
@@ -1165,13 +1171,9 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
   double mx = 0, my = 0, mz = 0;
   for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
     uint32_t idx = (start + i) % GATE2_RING_CAP;
-    mx += s_ringX[idx];
-    my += s_ringY[idx];
-    mz += s_ringZ[idx];
+    mx += s_ringX[idx]; my += s_ringY[idx]; mz += s_ringZ[idx];
   }
-  mx /= GATE2_FFT_N;
-  my /= GATE2_FFT_N;
-  mz /= GATE2_FFT_N;
+  mx /= GATE2_FFT_N; my /= GATE2_FFT_N; mz /= GATE2_FFT_N;
 
   double sx = 0, sy = 0, sz = 0;
   for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
@@ -1179,25 +1181,14 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
     double dx = (s_ringX[idx] - mx) * scale_ms2;
     double dy = (s_ringY[idx] - my) * scale_ms2;
     double dz = (s_ringZ[idx] - mz) * scale_ms2;
-    sx += dx * dx;
-    sy += dy * dy;
-    sz += dz * dz;
+    sx += dx * dx; sy += dy * dy; sz += dz * dz;
   }
   const int16_t *bestRing = s_ringZ;
   double bestMean = mz;
   double bestSumSq = sz;
   *axisOut = 'Z';
-  if (sx >= sy && sx >= sz) {
-    bestRing = s_ringX;
-    bestMean = mx;
-    bestSumSq = sx;
-    *axisOut = 'X';
-  } else if (sy >= sx && sy >= sz) {
-    bestRing = s_ringY;
-    bestMean = my;
-    bestSumSq = sy;
-    *axisOut = 'Y';
-  }
+  if (sx >= sy && sx >= sz) { bestRing = s_ringX; bestMean = mx; bestSumSq = sx; *axisOut = 'X'; }
+  else if (sy >= sx && sy >= sz) { bestRing = s_ringY; bestMean = my; bestSumSq = sy; *axisOut = 'Y'; }
 
   static bool s_loggedStartSamples = false;
   if (!s_loggedStartSamples && bleuart.notifyEnabled()) {
@@ -1205,12 +1196,10 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
     char logBuf[256];
     int p = snprintf(logBuf, sizeof(logBuf),
                      "{\"log\":\"ADXL mean_ms2=[%.2f,%.2f,%.2f] raw0_7=[",
-                     (float)(mx * scale_ms2), (float)(my * scale_ms2),
-                     (float)(mz * scale_ms2));
+                     (float)(mx * scale_ms2), (float)(my * scale_ms2), (float)(mz * scale_ms2));
     for (int i = 0; i < 8 && p < (int)sizeof(logBuf) - 16; ++i) {
       uint32_t idx = (start + i) % GATE2_RING_CAP;
-      p += snprintf(logBuf + p, sizeof(logBuf) - p, "%s%d", (i ? "," : ""),
-                    (int)s_ringZ[idx]);
+      p += snprintf(logBuf + p, sizeof(logBuf) - p, "%s%d", (i ? "," : ""), (int)s_ringZ[idx]);
     }
     snprintf(logBuf + p, sizeof(logBuf) - p, "]\"}\n");
     bleuart.print(logBuf);
@@ -1220,8 +1209,7 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
   for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
     uint32_t idx = (start + i) % GATE2_RING_CAP;
     float ac = (float)((bestRing[idx] - bestMean) * scale_ms2);
-    if (fabsf(ac) > maxAbs)
-      maxAbs = fabsf(ac);
+    if (fabsf(ac) > maxAbs) maxAbs = fabsf(ac);
     float w = 0.5f * (1.0f - cosf(two_pi * i / (GATE2_FFT_N - 1)));
     s_fftRe[i] = ac * w;
     s_fftIm[i] = 0.0f;
@@ -1232,18 +1220,11 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
   uint32_t j = 0;
   for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
     if (i < j) {
-      float tr = s_fftRe[i];
-      s_fftRe[i] = s_fftRe[j];
-      s_fftRe[j] = tr;
-      float ti = s_fftIm[i];
-      s_fftIm[i] = s_fftIm[j];
-      s_fftIm[j] = ti;
+      float tr = s_fftRe[i]; s_fftRe[i] = s_fftRe[j]; s_fftRe[j] = tr;
+      float ti = s_fftIm[i]; s_fftIm[i] = s_fftIm[j]; s_fftIm[j] = ti;
     }
     uint32_t m = GATE2_FFT_N >> 1;
-    while (m >= 1 && j >= m) {
-      j -= m;
-      m >>= 1;
-    }
+    while (m >= 1 && j >= m) { j -= m; m >>= 1; }
     j += m;
   }
   for (uint32_t len = 2; len <= GATE2_FFT_N; len <<= 1) {
@@ -1254,14 +1235,10 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
       uint32_t half = len >> 1;
       for (uint32_t k = 0; k < half; ++k) {
         float u_re = s_fftRe[i + k], u_im = s_fftIm[i + k];
-        float v_re =
-            s_fftRe[i + k + half] * w_re - s_fftIm[i + k + half] * w_im;
-        float v_im =
-            s_fftRe[i + k + half] * w_im + s_fftIm[i + k + half] * w_re;
-        s_fftRe[i + k] = u_re + v_re;
-        s_fftIm[i + k] = u_im + v_im;
-        s_fftRe[i + k + half] = u_re - v_re;
-        s_fftIm[i + k + half] = u_im - v_im;
+        float v_re = s_fftRe[i + k + half] * w_re - s_fftIm[i + k + half] * w_im;
+        float v_im = s_fftRe[i + k + half] * w_im + s_fftIm[i + k + half] * w_re;
+        s_fftRe[i + k] = u_re + v_re; s_fftIm[i + k] = u_im + v_im;
+        s_fftRe[i + k + half] = u_re - v_re; s_fftIm[i + k + half] = u_im - v_im;
         float nr = w_re * wlen_re - w_im * wlen_im;
         w_im = w_re * wlen_im + w_im * wlen_re;
         w_re = nr;
@@ -1270,28 +1247,19 @@ static void gate2_compute_fft_1024(float *rmsOut, float *peakOut, char *axisOut,
   }
   const float scale = 4.0f / GATE2_FFT_N;
   for (size_t b = 0; b < numBins && b < GATE2_FFT_N / 2; ++b) {
-    float mag =
-        sqrtf(s_fftRe[b] * s_fftRe[b] + s_fftIm[b] * s_fftIm[b]) * scale;
-    float db = 20.0f * log10f((mag > 1e-4f ? mag : 1e-4f) /
-                              10.0f); // 0 dB = 10 m/s^2, floor = -60 dB
-    if (db < -60.0f)
-      db = -60.0f;
-    if (db > 0.0f)
-      db = 0.0f;
+    float mag = sqrtf(s_fftRe[b] * s_fftRe[b] + s_fftIm[b] * s_fftIm[b]) * scale;
+    float db = 20.0f * log10f((mag > 1e-4f ? mag : 1e-4f) / 10.0f); // 0 dB = 10 m/s^2, floor = -60 dB
+    if (db < -60.0f) db = -60.0f;
+    if (db > 0.0f) db = 0.0f;
     binsOut[b] = (uint8_t)((db + 60.0f) * (255.0f / 60.0f));
   }
   s_lastFftUs = micros() - t0;
 }
 
-static void send_raw_packet(uint16_t burstId, uint16_t seq, uint16_t totalSeqs,
-                            uint32_t startIdx, uint16_t count,
-                            uint32_t dropped) {
+static void send_raw_packet(uint16_t burstId, uint16_t seq, uint16_t totalSeqs, uint32_t startIdx, uint16_t count, uint32_t dropped) {
   uint8_t pkt[220];
-  pkt[0] = 0xAA;
-  pkt[1] = 0x55;
-  pkt[2] = 0x49;
-  pkt[3] = 0x41; // Magic: AA 55 I A
-  pkt[4] = 1;    // type=1 (raw burst)
+  pkt[0] = 0xAA; pkt[1] = 0x55; pkt[2] = 0x49; pkt[3] = 0x41; // Magic: AA 55 I A
+  pkt[4] = 1; // type=1 (raw burst)
   uint8_t payLen = (uint8_t)(count * 6);
   pkt[5] = payLen;
   memcpy(&pkt[6], &burstId, 2);
@@ -1312,11 +1280,9 @@ static void send_raw_packet(uint16_t burstId, uint16_t seq, uint16_t totalSeqs,
   memcpy(&pkt[20 + payLen], &crc, 4);
   size_t totalLen = 24 + payLen;
   size_t cursor = 0;
-  while (cursor < totalLen && Bluefruit.connected() &&
-         bleuart.notifyEnabled()) {
+  while (cursor < totalLen && Bluefruit.connected() && bleuart.notifyEnabled()) {
     size_t w = bleuart.write(&pkt[cursor], totalLen - cursor);
-    if (w == 0)
-      break;
+    if (w == 0) break;
     cursor += w;
   }
 }
@@ -1332,13 +1298,11 @@ static uint16_t s_tputFrameSize = 240;
 static uint8_t s_tputPkt[244];
 
 static void processIncomingCommand(const char *cmdStr) {
-  if (!cmdStr || strlen(cmdStr) < 3)
-    return;
+  if (!cmdStr || strlen(cmdStr) < 3) return;
 
   // Look for sampling_rate or rate
   const char *rateKey = strstr(cmdStr, "\"rate\":");
-  if (!rateKey)
-    rateKey = strstr(cmdStr, "\"sampling_rate\":");
+  if (!rateKey) rateKey = strstr(cmdStr, "\"sampling_rate\":");
   if (rateKey) {
     long r = atol(rateKey + (strstr(rateKey, ":") - rateKey + 1));
     if (r >= 1 && r <= 16000) {
@@ -1352,8 +1316,7 @@ static void processIncomingCommand(const char *cmdStr) {
       } else if (s_samplingRateHz <= 50) {
         s_sampleIntervalMs = 100UL;
       } else {
-        s_sampleIntervalMs =
-            500UL; // Telemetry summary update rate for high-frequency vibration
+        s_sampleIntervalMs = 500UL; // Telemetry summary update rate for high-frequency vibration
       }
       if (Serial) {
         Serial.print("{\"log\":\"[CONFIG] Dynamic sampling rate applied: ");
@@ -1382,19 +1345,13 @@ static void processIncomingCommand(const char *cmdStr) {
 
   if (strstr(cmdStr, "RESEND ")) {
     uint16_t reqBurst = 0, reqSeq = 0;
-    if (sscanf(cmdStr, "RESEND %hu %hu", &reqBurst, &reqSeq) == 2 &&
-        reqBurst == s_burstId) {
-      uint32_t burstSamples = (s_targetRateHz * 10UL < GATE2_RING_CAP)
-                                  ? (s_targetRateHz * 10UL)
-                                  : GATE2_RING_CAP;
+    if (sscanf(cmdStr, "RESEND %hu %hu", &reqBurst, &reqSeq) == 2 && reqBurst == s_burstId) {
+      uint32_t burstSamples = (s_targetRateHz * 10UL < GATE2_RING_CAP) ? (s_targetRateHz * 10UL) : GATE2_RING_CAP;
       uint16_t totalSeqs = (uint16_t)((burstSamples + 31U) / 32U);
       if (reqSeq < totalSeqs) {
         uint32_t off = (uint32_t)reqSeq * 32UL;
-        uint16_t cnt =
-            (uint16_t)((burstSamples - off > 32UL) ? 32UL
-                                                   : (burstSamples - off));
-        send_raw_packet(s_burstId, reqSeq, totalSeqs, off, cnt,
-                        s_droppedSamples);
+        uint16_t cnt = (uint16_t)((burstSamples - off > 32UL) ? 32UL : (burstSamples - off));
+        send_raw_packet(s_burstId, reqSeq, totalSeqs, off, cnt, s_droppedSamples);
       }
     }
     return;
@@ -1414,17 +1371,11 @@ static void processIncomingCommand(const char *cmdStr) {
       s_tputCursor = 0;
       int reqSize = 240;
       const char *sp = strchr(cmdStr, ' ');
-      if (sp)
-        reqSize = atoi(sp + 1);
-      if (reqSize < 8)
-        reqSize = 8;
-      if (reqSize > 244)
-        reqSize = 244;
+      if (sp) reqSize = atoi(sp + 1);
+      if (reqSize < 8) reqSize = 8;
+      if (reqSize > 244) reqSize = 244;
       s_tputFrameSize = (uint16_t)reqSize;
-      s_tputPkt[0] = 'T';
-      s_tputPkt[1] = 'P';
-      s_tputPkt[2] = 'U';
-      s_tputPkt[3] = 'T';
+      s_tputPkt[0] = 'T'; s_tputPkt[1] = 'P'; s_tputPkt[2] = 'U'; s_tputPkt[3] = 'T';
       memcpy(&s_tputPkt[4], &s_tputSeq, 4);
       memset(&s_tputPkt[8], 0, s_tputFrameSize - 8);
     }
@@ -1433,11 +1384,9 @@ static void processIncomingCommand(const char *cmdStr) {
   }
 
   // Look for streaming activation/pause
-  if (strstr(cmdStr, "\"streaming\":false") ||
-      strstr(cmdStr, "\"active\":false")) {
+  if (strstr(cmdStr, "\"streaming\":false") || strstr(cmdStr, "\"active\":false")) {
     s_isStreamingActive = false;
-  } else if (strstr(cmdStr, "\"streaming\":true") ||
-             strstr(cmdStr, "\"active\":true")) {
+  } else if (strstr(cmdStr, "\"streaming\":true") || strstr(cmdStr, "\"active\":true")) {
     s_isStreamingActive = true;
   }
 }
@@ -1497,24 +1446,18 @@ void loop() {
   unsigned long now = millis();
 
 #if HAS_BLE
-  if (s_linkReportPending && Bluefruit.connected() &&
-      (now - s_linkConnectMs >= 2000UL)) {
+  if (s_linkReportPending && Bluefruit.connected() && (now - s_linkConnectMs >= 2000UL)) {
     s_linkReportPending = false;
     BLEConnection *conn = Bluefruit.Connection(0);
     uint16_t mtu = conn ? conn->getMtu() : 23;
-    uint16_t interval_ms =
-        conn ? (uint16_t)((conn->getConnectionInterval() * 125UL) / 100UL) : 0;
+    uint16_t interval_ms = conn ? (uint16_t)((conn->getConnectionInterval() * 125UL) / 100UL) : 0;
     uint8_t phy = conn ? conn->getPHY() : 0;
     uint16_t dle = conn ? conn->getDataLength() : 0;
     char msg[128];
-    snprintf(msg, sizeof(msg),
-             "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u dle=%u\"}\n",
-             (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy,
-             (unsigned)dle);
-    if (Serial)
-      Serial.print(msg);
-    if (bleuart.notifyEnabled())
-      bleuart.print(msg);
+    snprintf(msg, sizeof(msg), "{\"log\":\"FW v1-tput mtu=%u interval_ms=%u phy=%u dle=%u\"}\n",
+             (unsigned)mtu, (unsigned)interval_ms, (unsigned)phy, (unsigned)dle);
+    if (Serial) Serial.print(msg);
+    if (bleuart.notifyEnabled()) bleuart.print(msg);
   }
 
   if (s_tputTestActive) {
@@ -1523,11 +1466,9 @@ void loop() {
       if (Bluefruit.connected() && bleuart.notifyEnabled()) {
         char summary[128];
         snprintf(summary, sizeof(summary),
-                 "{\"log\":\"TPUT_DONE size=%u seq=%lu accepted=%lu "
-                 "attempted=%lu zero_writes=%lu\"}\n",
+                 "{\"log\":\"TPUT_DONE size=%u seq=%lu accepted=%lu attempted=%lu zero_writes=%lu\"}\n",
                  (unsigned)s_tputFrameSize, (unsigned long)s_tputSeq,
-                 (unsigned long)s_tputBytesAccepted,
-                 (unsigned long)s_tputBytesAttempted,
+                 (unsigned long)s_tputBytesAccepted, (unsigned long)s_tputBytesAttempted,
                  (unsigned long)s_tputZeroWrites);
         bleuart.print(summary);
       }
@@ -1544,8 +1485,7 @@ void loop() {
           s_tputSeq++;
           s_tputCursor = 0;
           memcpy(&s_tputPkt[4], &s_tputSeq, 4);
-          memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF),
-                 s_tputFrameSize - 8);
+          memset(&s_tputPkt[8], (uint8_t)(s_tputSeq & 0xFF), s_tputFrameSize - 8);
         }
       }
     }
@@ -1556,8 +1496,7 @@ void loop() {
   // Handle duty cycle schedule
   bool inActiveWindow = true;
   if (s_dutyCycleMode > 0) {
-    if (s_cycleStartTime == 0)
-      s_cycleStartTime = now;
+    if (s_cycleStartTime == 0) s_cycleStartTime = now;
     unsigned long elapsed = now - s_cycleStartTime;
     if (elapsed >= s_burstCyclePeriodMs) {
       s_cycleStartTime = now;
@@ -1566,8 +1505,7 @@ void loop() {
     inActiveWindow = (elapsed < s_burstActiveDurationMs);
   }
 
-  if (s_isStreamingActive && inActiveWindow && !s_tputTestActive &&
-      s_adxl382Detected) {
+  if (s_isStreamingActive && inActiveWindow && !s_tputTestActive && s_adxl382Detected) {
     static uint32_t s_lastWinMs = 0;
     static uint32_t s_lastBurstMs = 0;
     uint32_t periodUs = 1000000UL / s_targetRateHz;
@@ -1575,27 +1513,19 @@ void loop() {
     if (now - s_lastBurstMs >= 30000UL && bleuart.notifyEnabled()) {
       s_lastBurstMs = now;
       s_burstId++;
-      uint32_t burstSamples = (s_targetRateHz * 10UL < GATE2_RING_CAP)
-                                  ? (s_targetRateHz * 10UL)
-                                  : GATE2_RING_CAP;
+      uint32_t burstSamples = (s_targetRateHz * 10UL < GATE2_RING_CAP) ? (s_targetRateHz * 10UL) : GATE2_RING_CAP;
       s_ringHead = 0;
       s_ringCount = 0;
       uint32_t nextUs = micros();
       for (uint32_t i = 0; i < burstSamples; ++i) {
-        while ((int32_t)(micros() - nextUs) < 0) {
-        }
+        while ((int32_t)(micros() - nextUs) < 0) {}
         nextUs += periodUs;
         gate2_sample_once();
-        if ((i & 31U) == 0U) yield();
       }
       uint16_t totalSeqs = (uint16_t)((burstSamples + 31U) / 32U);
-      for (uint16_t seq = 0;
-           seq < totalSeqs && Bluefruit.connected() && bleuart.notifyEnabled();
-           ++seq) {
+      for (uint16_t seq = 0; seq < totalSeqs && Bluefruit.connected() && bleuart.notifyEnabled(); ++seq) {
         uint32_t off = (uint32_t)seq * 32UL;
-        uint16_t cnt =
-            (uint16_t)((burstSamples - off > 32UL) ? 32UL
-                                                   : (burstSamples - off));
+        uint16_t cnt = (uint16_t)((burstSamples - off > 32UL) ? 32UL : (burstSamples - off));
         send_raw_packet(s_burstId, seq, totalSeqs, off, cnt, s_droppedSamples);
       }
     } else if (now - s_lastWinMs >= 1000UL) {
@@ -1603,16 +1533,13 @@ void loop() {
       uint32_t winStartUs = micros();
       uint32_t nextUs = winStartUs;
       for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
-        while ((int32_t)(micros() - nextUs) < 0) {
-        }
+        while ((int32_t)(micros() - nextUs) < 0) {}
         nextUs += periodUs;
         gate2_sample_once();
-        if ((i & 31U) == 0U) yield();
       }
       uint32_t winUs = micros() - winStartUs;
       uint32_t expectedWinUs = GATE2_FFT_N * periodUs;
-      if (winUs < (expectedWinUs * 90UL) / 100UL ||
-          winUs > (expectedWinUs * 110UL) / 100UL) {
+      if (winUs < (expectedWinUs * 90UL) / 100UL || winUs > (expectedWinUs * 110UL) / 100UL) {
         s_invalidWindows++;
       } else if (bleuart.notifyEnabled()) {
         static bool s_loggedRaw8 = false;
@@ -1622,38 +1549,22 @@ void loop() {
           uint8_t mst = adxl_read_reg(ADXL38X_DEVID_MST);
           uint8_t partid = adxl_read_reg(ADXL38X_PART_ID);
           char idMsg[96];
-          snprintf(
-              idMsg, sizeof(idMsg),
-              "{\"log\":\"ADXL DEVID=0x%02X MST=0x%02X PART=0x%02X %s\"}\n",
-              devid, mst, partid,
-              (devid == 0xAD && mst == 0x1D) ? "OK" : "FAIL");
+          snprintf(idMsg, sizeof(idMsg), "{\"log\":\"ADXL DEVID=0x%02X MST=0x%02X PART=0x%02X %s\"}\n",
+                   devid, mst, partid, (devid == 0xAD && mst == 0x1D) ? "OK" : "FAIL");
           bleuart.print(idMsg);
 
           double mx = 0, my = 0, mz = 0;
           for (uint32_t i = 0; i < GATE2_FFT_N; ++i) {
-            mx += s_ringX[i];
-            my += s_ringY[i];
-            mz += s_ringZ[i];
+            mx += s_ringX[i]; my += s_ringY[i]; mz += s_ringZ[i];
           }
           const float sc = 9.80665f / 2000.0f;
           char rMsg[192];
           snprintf(rMsg, sizeof(rMsg),
-                   "{\"log\":\"RAW8 z=[%d,%d,%d,%d,%d,%d,%d,%d] "
-                   "mean=(%.2f,%.2f,%.2f) m/s2\"}\n",
-                   s_ringZ[0], s_ringZ[1], s_ringZ[2], s_ringZ[3], s_ringZ[4],
-                   s_ringZ[5], s_ringZ[6], s_ringZ[7],
-                   (float)(mx / GATE2_FFT_N) * sc,
-                   (float)(my / GATE2_FFT_N) * sc,
-                   (float)(mz / GATE2_FFT_N) * sc);
+                   "{\"log\":\"RAW8 z=[%d,%d,%d,%d,%d,%d,%d,%d] mean=(%.2f,%.2f,%.2f) m/s2\"}\n",
+                   s_ringZ[0], s_ringZ[1], s_ringZ[2], s_ringZ[3],
+                   s_ringZ[4], s_ringZ[5], s_ringZ[6], s_ringZ[7],
+                   (float)(mx / GATE2_FFT_N) * sc, (float)(my / GATE2_FFT_N) * sc, (float)(mz / GATE2_FFT_N) * sc);
           bleuart.print(rMsg);
-
-          float pt = readExternalPT100();
-          bool isPt = (pt > -200.0f && pt < 850.0f);
-          float tVal = isPt ? pt : readADS1220InternalTemp();
-          char tMsg[96];
-          snprintf(tMsg, sizeof(tMsg), "{\"log\":\"TEMP=%.2f C (%s)\"}\n", tVal,
-                   isPt ? "PT100" : "internal fallback");
-          bleuart.print(tMsg);
         }
         s_measuredRateHz = (uint32_t)((1024.0f * 1000000.0f) / (float)winUs);
         float rms = 0.0f, peak = 0.0f;
@@ -1661,17 +1572,13 @@ void loop() {
         uint8_t bins[64];
         gate2_compute_fft_1024(&rms, &peak, &axis, bins, 64);
         char specBuf[400];
-        int pos =
-            snprintf(specBuf, sizeof(specBuf),
-                     "{\"meas_hz\":%lu,\"win_us\":%lu,\"fft_us\":%lu,\"invalid_"
-                     "win\":%lu,\"axis\":\"%c\",\"db_floor\":-60,\"db_ref\":10."
-                     "0,\"rms\":%.3f,\"peak\":%.3f,\"bins\":[",
-                     (unsigned long)s_measuredRateHz, (unsigned long)winUs,
-                     (unsigned long)s_lastFftUs,
-                     (unsigned long)s_invalidWindows, axis, rms, peak);
+        int pos = snprintf(specBuf, sizeof(specBuf),
+                           "{\"meas_hz\":%lu,\"win_us\":%lu,\"fft_us\":%lu,\"invalid_win\":%lu,\"axis\":\"%c\",\"db_floor\":-60,\"db_ref\":10.0,\"rms\":%.3f,\"peak\":%.3f,\"bins\":[",
+                           (unsigned long)s_measuredRateHz, (unsigned long)winUs,
+                           (unsigned long)s_lastFftUs, (unsigned long)s_invalidWindows,
+                           axis, rms, peak);
         for (int i = 0; i < 64 && pos < (int)sizeof(specBuf) - 8; ++i) {
-          pos += snprintf(specBuf + pos, sizeof(specBuf) - pos, "%s%u",
-                          (i ? "," : ""), (unsigned)bins[i]);
+          pos += snprintf(specBuf + pos, sizeof(specBuf) - pos, "%s%u", (i ? "," : ""), (unsigned)bins[i]);
         }
         snprintf(specBuf + pos, sizeof(specBuf) - pos, "]}\n");
         bleuart.print(specBuf);
@@ -1679,8 +1586,7 @@ void loop() {
     }
   }
 
-  if (s_isStreamingActive && inActiveWindow &&
-      (now - lastSampleTime >= s_sampleIntervalMs)) {
+  if (s_isStreamingActive && inActiveWindow && (now - lastSampleTime >= s_sampleIntervalMs)) {
 
     lastSampleTime = now;
 
@@ -1701,8 +1607,17 @@ void loop() {
     int battery = readBatteryPercentage();
 
     // Send telemetry to Serial and BLE.
-    emitTelemetryPayload(g_effectiveAssetId, g_effectiveAssetName, vx, vy, ax,
-                         ay, temp, rpm, battery);
+    emitTelemetryPayload(
+        g_effectiveAssetId,
+        g_effectiveAssetName,
+        vx,
+        vy,
+        ax,
+        ay,
+        temp,
+        rpm,
+        battery
+    );
   }
 
   yield();
