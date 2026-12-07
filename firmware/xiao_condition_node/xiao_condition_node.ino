@@ -146,11 +146,13 @@ static bool s_ads1220Detected = false;
 #define ADXL38X_TDATA_H 0x1B
 #define ADXL38X_TDATA_L 0x1C
 
+#define ADXL38X_STATUS0 0x11
+#define ADXL38X_FIFO_DATA 0x1D
 #define ADXL38X_OP_MODE 0x26
 #define ADXL38X_DIG_EN 0x27
 #define ADXL38X_REG_RESET 0x2A
-#define ADXL38X_TRIG_CFG 0x49
-#define ADXL38X_FILTER 0x50
+#define ADXL38X_FIFO_CFG0 0x30
+#define ADXL38X_FIFO_CFG1 0x31
 
 // ============================================================================
 // ADXL382 BIT-BANGED SPI
@@ -1105,15 +1107,40 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len) {
 }
 
 static void adxl_set_odr(uint16_t rateHz) {
-  // Datasheet Table 16 & 67: transition through Standby (0x26 = 0x00)
-  // HP (0x0C) = 16 kHz ODR / 8 kHz BW; RBW (0x08) = 8 kHz ODR / 4 kHz BW; LP (0x04) = 4 kHz ODR / 2 kHz BW
+  // Datasheet Table 16 & 67: transition through Standby (0x26 = 0x00), RANGE[7:6]=00 (+/-15g)
   adxl_write_reg(ADXL38X_OP_MODE, 0x00);
   delay(2);
+  adxl_write_reg(ADXL38X_DIG_EN, 0x78);    // X, Y, Z + FIFO_EN (bit 3)
+  adxl_write_reg(ADXL38X_FIFO_CFG0, 0x20); // FIFO_MODE = 0b10 (Stream)
+  adxl_write_reg(ADXL38X_FIFO_CFG1, 48);   // Watermark = 48 words (16 XYZ samples)
   uint8_t opMode = 0x08; // 8 kHz (RBW)
   if (rateHz >= 16000) opMode = 0x0C;      // 16 kHz (HP)
   else if (rateHz <= 4000) opMode = 0x04;  // 4 kHz (LP)
   adxl_write_reg(ADXL38X_OP_MODE, opMode);
   delay(2); // Datasheet: 2 ms settle time after entering measurement mode
+}
+
+static volatile uint32_t s_fifoOverruns = 0;
+static void gate2_read_fifo_block(uint32_t targetSamples, uint32_t startIdx) {
+  uint32_t collected = 0;
+  uint32_t tStart = micros();
+  while (collected < targetSamples && (micros() - tStart) < 2000000UL) {
+    uint8_t st0 = adxl_read_reg(ADXL38X_STATUS0);
+    if (st0 & 0x04) s_fifoOverruns++; // FIFO_OVERRUN
+    if (st0 & 0x08) { // FIFO_WATERMARK (16 XYZ samples = 96 bytes)
+      uint8_t buf[96];
+      adxl_read_multi(ADXL38X_FIFO_DATA, buf, 96);
+      for (int k = 0; k < 16 && collected < targetSamples; ++k) {
+        uint32_t idx = (startIdx + collected) % GATE2_RING_CAP;
+        s_ringX[idx] = (int16_t)((buf[k * 6 + 0] << 8) | buf[k * 6 + 1]);
+        s_ringY[idx] = (int16_t)((buf[k * 6 + 2] << 8) | buf[k * 6 + 3]);
+        s_ringZ[idx] = (int16_t)((buf[k * 6 + 4] << 8) | buf[k * 6 + 5]);
+        collected++;
+      }
+    }
+  }
+  s_ringHead = startIdx + collected;
+  s_ringCount = (collected < GATE2_RING_CAP) ? collected : GATE2_RING_CAP;
 }
 
 static void gate2_sample_once() {
