@@ -198,7 +198,7 @@ static void adxl_spi_acquire() {
 
 static void adxl_spi_release() {
   if (s_adxlSpiActive) {
-    SPI_HS.end();
+    adxl_spi_release();
     s_adxlSpiActive = false;
     pinMode(PIN_ADXL_SCK, OUTPUT);
     pinMode(PIN_ADXL_MOSI, OUTPUT);
@@ -438,6 +438,7 @@ static int32_t readADS1220Raw() {
 // ============================================================================
 
 static float readExternalPT100() {
+  adxl_spi_release();
   if (!s_ads1220Detected) {
     Serial.println("{\"log\":\"[ADS] Not detected\"}");
     return -999.0f;
@@ -1004,7 +1005,7 @@ void setup() {
 
   // 4. Reset and configure ADS1220.
 #if USE_HW_SPI
-  SPI_HS.end();
+  adxl_spi_release();
 #endif
   ads_send_cmd(0x06);
   delay(15);
@@ -1589,6 +1590,14 @@ void loop() {
                    s_ringZ[4], s_ringZ[5], s_ringZ[6], s_ringZ[7],
                    (float)(mx / GATE2_FFT_N) * sc, (float)(my / GATE2_FFT_N) * sc, (float)(mz / GATE2_FFT_N) * sc);
           bleuart.print(rMsg);
+
+          float pt = readExternalPT100();
+          bool isPt = (pt > -200.0f && pt < 850.0f);
+          float tVal = isPt ? pt : readADS1220InternalTemp();
+          char tMsg[96];
+          snprintf(tMsg, sizeof(tMsg), "{\"log\":\"TEMP=%.2f C (%s)\"}\n",
+                   tVal, isPt ? "PT100" : "internal fallback");
+          bleuart.print(tMsg);
         }
         s_measuredRateHz = (uint32_t)((1024.0f * 1000000.0f) / (float)winUs);
         float rms = 0.0f, peak = 0.0f;
