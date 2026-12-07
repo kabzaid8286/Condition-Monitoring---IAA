@@ -183,7 +183,8 @@ static inline uint8_t adxl_spi_transfer(uint8_t data_out) {
   return data_in;
 }
 
-#define USE_HW_SPI 1
+#define USE_HW_SPI 0
+static const char* s_lastInitStep = "BOOT";
 static char s_adxlDevidLog[96] = "";
 
 static bool s_adxlSpiActive = false;
@@ -952,6 +953,8 @@ void disconnectCallback(uint16_t conn_handle, uint8_t reason) {
 void setup() {
 
   Serial.begin(BAUD_RATE);
+  Serial.println("{\"log\":\"INIT_STEP:SERIAL_OK\"}"); Serial.flush();
+  s_lastInitStep = "SERIAL_OK";
 
   // 1. Power sensor rails.
   pinMode(PIN_LOAD_SWITCH, OUTPUT);
