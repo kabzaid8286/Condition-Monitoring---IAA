@@ -473,7 +473,7 @@ async def run_ble_mode(mqtt_client, args):
                                 mqtt_client.publish(topic, json.dumps(msg), qos=0)
                         except Exception:
                             pass
-                        # summary_2hz CSV disabled; real bursts saved via RawBurstWriter
+                        save_to_sdcard(asset_id, msg)
                         print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [BLE-WIRELESS] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% (12.8 kHz)")
                     except Exception as err:
                         print(f"[BLE-WARN] Incomplete JSON packet ({err}): {line}")
@@ -642,7 +642,7 @@ async def run_serial_worker(mqtt_client, args):
                                 mqtt_client.publish(topic, json.dumps(payload), qos=0)
                         except Exception:
                             pass
-                        # summary_2hz CSV disabled; real bursts saved via RawBurstWriter
+                        save_to_sdcard(asset_id, payload)
                         print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [USB-SERIAL] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% (12.8 kHz)")
                     except Exception as err:
                         print(f"[SERIAL-WARN] Incomplete packet ({err}): {line_str}")
