@@ -57,11 +57,25 @@ def _process_raw_frame(asset_id, frame_bytes, raw_dir):
     entry["frames"][seq] = bytes(frame_bytes[20:20 + pay_len])
     if len(entry["frames"]) == total_seqs:
         writer = RawBurstWriter(raw_dir, asset_id, rate_hz, 9.80665 / float(scale_lsb or 2000))
-        for s in range(total_seqs):
-            writer.write_samples(entry["frames"][s], dropped=dropped if s == 0 else 0)
+        scale_ms2 = 9.80665 / float(scale_lsb or 2000)
+        ts_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
+        csv_dir = os.path.join(raw_dir, asset_id)
+        os.makedirs(csv_dir, exist_ok=True)
+        csv_path = os.path.join(csv_dir, f"burst_{ts_str}_{rate_hz}Hz.csv")
+        dt_us = 1000000.0 / float(rate_hz or 8000)
+        sample_idx = 0
+        with open(csv_path, "w", encoding="utf-8") as cf:
+            cf.write("timestamp_us,x_ms2,y_ms2,z_ms2\n")
+            for s in range(total_seqs):
+                chunk = entry["frames"][s]
+                writer.write_samples(chunk, dropped=dropped if s == 0 else 0)
+                for off in range(0, len(chunk), 6):
+                    x, y, z = struct.unpack_from("<hhh", chunk, off)
+                    cf.write(f"{int(sample_idx * dt_us)},{x * scale_ms2:.6f},{y * scale_ms2:.6f},{z * scale_ms2:.6f}\n")
+                    sample_idx += 1
         writer.close()
         del _raw_burst_buffers[key]
-        print(f"💾 [RAW BURST] Saved {asset_id} burst={burst_id} ({total_seqs} pkts @ {rate_hz} Hz) to {raw_dir}")
+        print(f"💾 [RAW BURST] Saved {asset_id} burst={burst_id} ({sample_idx} samples @ {rate_hz} Hz) to {csv_path}")
 
 def _handle_spectrum_packet(asset_id, spec, raw_dir):
     _latest_spectrum[asset_id] = {

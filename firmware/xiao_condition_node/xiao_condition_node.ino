@@ -111,7 +111,12 @@ static uint8_t s_dutyCycleMode = 0;
 static unsigned long s_burstActiveDurationMs = 10000UL;
 static unsigned long s_burstCyclePeriodMs = 30000UL;
 static unsigned long s_cycleStartTime = 0;
-static bool s_isStreamingActive = true;
+#define PIN_PSRAM_CS   7
+#define PIN_PSRAM_SCK  8
+#define PIN_PSRAM_MISO 9
+#define PIN_PSRAM_MOSI 10
+
+static bool s_isStreamingActive = false;
 
 #define ASSET_ID "auto"
 #define ASSET_NAME "auto"
@@ -947,6 +952,11 @@ void setup() {
   pinMode(PIN_ADXL_MOSI, OUTPUT);
   digitalWrite(PIN_ADXL_MOSI, LOW);
 
+  pinMode(PIN_PSRAM_CS, OUTPUT); digitalWrite(PIN_PSRAM_CS, HIGH);
+  pinMode(PIN_PSRAM_SCK, OUTPUT); digitalWrite(PIN_PSRAM_SCK, LOW);
+  pinMode(PIN_PSRAM_MOSI, OUTPUT); digitalWrite(PIN_PSRAM_MOSI, LOW);
+  pinMode(PIN_PSRAM_MISO, INPUT);
+
   SPI.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
   SPI.begin();
 
@@ -1079,6 +1089,71 @@ void setup() {
 // ============================================================================
 // GATE 2: RING BUFFER, FFT (N=1024), AND FRAMED RAW BURST TRANSFER
 // ============================================================================
+static void psram_cs(bool low) { digitalWrite(PIN_PSRAM_CS, low ? LOW : HIGH); }
+static uint8_t psram_xfer(uint8_t b) {
+  uint8_t r = 0;
+  for (int i = 7; i >= 0; --i) {
+    digitalWrite(PIN_PSRAM_MOSI, (b >> i) & 1);
+    digitalWrite(PIN_PSRAM_SCK, HIGH);
+    r = (r << 1) | (digitalRead(PIN_PSRAM_MISO) ? 1 : 0);
+    digitalWrite(PIN_PSRAM_SCK, LOW);
+  }
+  return r;
+}
+static void psram_write(uint32_t addr, const uint8_t *buf, size_t len) {
+  psram_cs(true);
+  psram_xfer(0x02);
+  psram_xfer((addr >> 16) & 0xFF);
+  psram_xfer((addr >> 8) & 0xFF);
+  psram_xfer(addr & 0xFF);
+  for (size_t i = 0; i < len; ++i) psram_xfer(buf[i]);
+  psram_cs(false);
+}
+static void psram_read(uint32_t addr, uint8_t *buf, size_t len) {
+  psram_cs(true);
+  psram_xfer(0x03);
+  psram_xfer((addr >> 16) & 0xFF);
+  psram_xfer((addr >> 8) & 0xFF);
+  psram_xfer(addr & 0xFF);
+  for (size_t i = 0; i < len; ++i) buf[i] = psram_xfer(0x00);
+  psram_cs(false);
+}
+
+#define PIN_PSRAM_CS   D7
+#define PIN_PSRAM_SCK  D8
+#define PIN_PSRAM_MISO D9
+#define PIN_PSRAM_MOSI D10
+
+static void psram_cs(bool low) { digitalWrite(PIN_PSRAM_CS, low ? LOW : HIGH); }
+static uint8_t psram_xfer(uint8_t b) {
+  uint8_t r = 0;
+  for (int i = 7; i >= 0; --i) {
+    digitalWrite(PIN_PSRAM_MOSI, (b >> i) & 1);
+    digitalWrite(PIN_PSRAM_SCK, HIGH);
+    r = (r << 1) | (digitalRead(PIN_PSRAM_MISO) ? 1 : 0);
+    digitalWrite(PIN_PSRAM_SCK, LOW);
+  }
+  return r;
+}
+static void psram_write(uint32_t addr, const uint8_t *buf, size_t len) {
+  psram_cs(true);
+  psram_xfer(0x02);
+  psram_xfer((addr >> 16) & 0xFF);
+  psram_xfer((addr >> 8) & 0xFF);
+  psram_xfer(addr & 0xFF);
+  for (size_t i = 0; i < len; ++i) psram_xfer(buf[i]);
+  psram_cs(false);
+}
+static void psram_read(uint32_t addr, uint8_t *buf, size_t len) {
+  psram_cs(true);
+  psram_xfer(0x03);
+  psram_xfer((addr >> 16) & 0xFF);
+  psram_xfer((addr >> 8) & 0xFF);
+  psram_xfer(addr & 0xFF);
+  for (size_t i = 0; i < len; ++i) buf[i] = psram_xfer(0x00);
+  psram_cs(false);
+}
+
 #define GATE2_RING_CAP 4096U
 #define GATE2_FFT_N 1024U
 static uint32_t s_targetRateHz = 8000UL;
