@@ -186,14 +186,35 @@ static inline uint8_t adxl_spi_transfer(uint8_t data_out) {
 #define USE_HW_SPI 1
 static char s_adxlDevidLog[96] = "";
 
+static bool s_adxlSpiActive = false;
+
+static void adxl_spi_acquire() {
+  if (!s_adxlSpiActive) {
+    SPI_HS.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
+    SPI_HS.begin();
+    s_adxlSpiActive = true;
+  }
+}
+
+static void adxl_spi_release() {
+  if (s_adxlSpiActive) {
+    SPI_HS.end();
+    s_adxlSpiActive = false;
+    pinMode(PIN_ADXL_SCK, OUTPUT);
+    pinMode(PIN_ADXL_MOSI, OUTPUT);
+    pinMode(PIN_ADXL_MISO, INPUT);
+  }
+}
+
 static uint8_t adxl_read_reg(uint8_t reg) {
 #if USE_HW_SPI
-  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  adxl_spi_acquire();
+  SPI_HS.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-  SPI.transfer((reg << 1) | 0x01);
-  uint8_t val = SPI.transfer(0x00);
+  SPI_HS.transfer((reg << 1) | 0x01);
+  uint8_t val = SPI_HS.transfer(0x00);
   digitalWrite(PIN_ADXL_CS, HIGH);
-  SPI.endTransaction();
+  SPI_HS.endTransaction();
   return val;
 #else
   digitalWrite(PIN_ADXL_CS, LOW);
@@ -208,12 +229,13 @@ static uint8_t adxl_read_reg(uint8_t reg) {
 
 static void adxl_write_reg(uint8_t reg, uint8_t val) {
 #if USE_HW_SPI
-  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  adxl_spi_acquire();
+  SPI_HS.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-  SPI.transfer((reg << 1) | 0x00);
-  SPI.transfer(val);
+  SPI_HS.transfer((reg << 1) | 0x00);
+  SPI_HS.transfer(val);
   digitalWrite(PIN_ADXL_CS, HIGH);
-  SPI.endTransaction();
+  SPI_HS.endTransaction();
 #else
   digitalWrite(PIN_ADXL_CS, LOW);
   for (volatile int d = 0; d < 8; d++) __NOP();
@@ -228,14 +250,15 @@ static void adxl_read_multi(uint8_t start_reg,
                             uint8_t *dest,
                             size_t count) {
 #if USE_HW_SPI
-  SPI.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
+  adxl_spi_acquire();
+  SPI_HS.beginTransaction(SPISettings(8000000, MSBFIRST, SPI_MODE0));
   digitalWrite(PIN_ADXL_CS, LOW);
-  SPI.transfer((start_reg << 1) | 0x01);
+  SPI_HS.transfer((start_reg << 1) | 0x01);
   for (size_t i = 0; i < count; i++) {
-    dest[i] = SPI.transfer(0x00);
+    dest[i] = SPI_HS.transfer(0x00);
   }
   digitalWrite(PIN_ADXL_CS, HIGH);
-  SPI.endTransaction();
+  SPI_HS.endTransaction();
 #else
   digitalWrite(PIN_ADXL_CS, LOW);
   for (volatile int d = 0; d < 8; d++) __NOP();
@@ -474,6 +497,7 @@ static float readExternalPT100() {
 
 static float readADS1220InternalTemp() {
   if (!s_ads1220Detected) return -999.0f;
+  adxl_spi_release();
 
   ads_write_reg(0x01, 0x02);
 
@@ -947,8 +971,8 @@ void setup() {
   pinMode(PIN_ADXL_MOSI, OUTPUT);
   digitalWrite(PIN_ADXL_MOSI, LOW);
 
-  SPI.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
-  SPI.begin();
+  SPI_HS.setPins(PIN_ADXL_SCK, PIN_ADXL_MISO, PIN_ADXL_MOSI, PIN_ADXL_CS);
+  SPI_HS.begin();
 
   pinMode(PIN_ADXL_MISO, INPUT);
 
@@ -963,8 +987,8 @@ void setup() {
   delay(5);
 
 #if USE_HW_SPI
-  SPI.setPins(0, 2, 1, PIN_ADXL_CS);
-  SPI.begin();
+  SPI_HS.setPins(0, 2, 1, PIN_ADXL_CS);
+  SPI_HS.begin();
 #endif
   adxl_write_reg(ADXL38X_OP_MODE, 0x0C);
   delay(200);
@@ -980,7 +1004,7 @@ void setup() {
 
   // 4. Reset and configure ADS1220.
 #if USE_HW_SPI
-  SPI.end();
+  SPI_HS.end();
 #endif
   ads_send_cmd(0x06);
   delay(15);
