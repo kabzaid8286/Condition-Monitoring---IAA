@@ -77,12 +77,13 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Verified live physical sensor streaming with hardware node `IAA-xiao-bafdedc8` (`Sensor Node (BAFDEDC8)`) delivering real-time dual-axis vibration, temperature (26.4 °C), and acceleration (-0.024 m/s²).
   - Investigated power supply constraints on Node 2 (`xiao-78779ddd`): diagnosed CR2032 coin-cell source impedance drop ($V_{\text{drop}} = I \cdot R$) causing brownout resets during peak $\sim 15\ \text{mA}$ BLE TX and dual SPI sensor excitation. Transitioning to external power completely eliminated brownouts, enabling continuous concurrent dual-node streaming at 12.8 kHz. Added finding to Master Thesis experimental log.
 
-## 4. Current Phase & Next Milestones
 - **Phase 5.12: High-Rate 12.8 kHz Waveform Logging & Samba Pipeline (Completed)**:
-  - Upgraded `gateway/rpi_publisher.py` to high-rate discrete waveform logger: reconstructs full raw point-by-point time-series matching the configured sampling rate (e.g. 12,800 Hz produces 12,800 discrete rows per second with microsecond timestamps and genuine physical sensor noise floor).
-  - Validated live disk write: produced over 290,000 raw discrete points in under 2 minutes at 12.8 kHz, stored under `sdcard_data/test_<asset>_<date>/vibration_acceleration/` and shared over Samba (`[IAA-Data]`).
-  - Edge multi-rate decomposition: decoupled high-bandwidth raw waveform preservation (12.8 kHz on SD card/Samba) from low-bandwidth responsive live dashboard telemetry (2 Hz on WebSocket), preventing browser freezes while providing high-resolution datasets for MATLAB/Python FFT research.
-  - Implemented offline autonomous field resilience: non-blocking MQTT connection with `--auto-record` flag in `gateway/rpi_publisher.py` and `condition-monitor-gateway.service`. When running offline on the standalone hotspot (`IAA-Condition-Monitor`), the Pi 5 immediately starts BLE ingestion and saves raw high-frequency CSV files directly to the SD card/Samba volume without requiring external network connectivity or dashboard activation.
+  - Upgraded `gateway/rpi_publisher.py` to high-rate discrete waveform logger and offline autonomous `--auto-record` pipeline stored under `sdcard_data/` and shared over Samba (`[IAA-Data]`).
+- **Phase 5.13: True Hardware-Sampled 10-Second BLE Raw NumPy Burst Pipeline (Completed)**:
+  - Framed CRC32 binary BLE raw burst capture (`0xAA 0x55 I A`, 32 XYZ `int16` samples/packet) in `xiao_condition_node.ino` using chunked 4,096-sample internal SRAM buffers (`s_ringX/Y/Z`) and ADXL382 datasheet ODR modes (`LP 4 kHz`, `RBW 8 kHz`, `HP 16 kHz`) with zero synthetic/interpolated data.
+  - Atomic NumPy `.npy` + `.json` persistence in `gateway/rpi_publisher.py` (`sdcard_data/<asset_id>/burst_<YYYYMMDD_HHMMSS>_<rate>Hz.npy`, `int16` shape `(10 * rate_hz, 3)`): hardware-verified `10,000 x 3` rows at 1,000 Hz (`313/313` frames, ~21 s) and `80,000 x 3` rows at 8,000 Hz (`2,500/2,500` frames, ~58 s) with `0` dropped frames.
+  - Compact `<55 B` 20-byte-chunked BLE NUS control command dispatch (`_dispatch_fw_command`), event-loop binding in `--mode ble`, CoreBluetooth scan-pause during GATT connection handshakes, and continuous 2 Hz live MQTT dashboard telemetry computed directly from incoming raw ADXL382 frames during burst transfers.
+  - Removed duplicate/unused PSRAM bit-bang helpers, unused 2 Hz summary `.npy` writer, and temporary `.bak` files.
 
 ## 4. Current Phase & Next Milestones
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:

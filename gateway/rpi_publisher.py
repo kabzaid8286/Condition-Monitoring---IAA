@@ -11,6 +11,7 @@ Supports:
 """
 
 import time
+
 import os
 import json
 import random
@@ -21,15 +22,8 @@ import glob
 import asyncio
 import struct
 import zlib
-try:
-    from raw_writer import RawBurstWriter
-except ImportError:
-    from gateway.raw_writer import RawBurstWriter
 import paho.mqtt.client as mqtt
 
-from zoneinfo import ZoneInfo
-import zlib
-from raw_writer import RawBurstWriter
 NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_TX_CHAR_UUID = "6e400003-b5a3-f393-e0a9-e50e24dcca9e"
 NUS_RX_CHAR_UUID = "6e400002-b5a3-f393-e0a9-e50e24dcca9e"
@@ -40,8 +34,56 @@ _active_streaming_nodes = set()
 _configured_sampling_rates = {}
 _latest_spectrum = {}
 _raw_burst_buffers = {}
+_last_raw_live_pub = {}
+_raw_dc_baseline = {}
+_last_node_env = {}
+_last_ctrl_sync_ts = {}
 
-def _process_raw_frame(asset_id, frame_bytes, raw_dir):
+def _finalize_raw_burst(asset_id, burst_id, entry, raw_dir):
+    import numpy as np
+    total_seqs = entry["total"]
+    rate_hz = entry["rate"]
+    scale_lsb = entry["scale"]
+    dropped = entry["dropped"]
+    scale_ms2 = 9.80665 / float(scale_lsb or 2000)
+    raw = b"".join(entry["frames"][i] for i in sorted(entry["frames"]))
+    usable = (len(raw) // 6) * 6
+    if usable == 0:
+        return
+    arr = np.frombuffer(raw[:usable], dtype="<i2").reshape(-1, 3)
+    now_local = datetime.datetime.now()
+    out_dir = os.path.join(raw_dir, asset_id)
+    os.makedirs(out_dir, exist_ok=True)
+    stem = f"burst_{now_local.strftime('%Y%m%d_%H%M%S')}_{rate_hz}Hz"
+    npy_path = os.path.join(out_dir, stem + ".npy")
+    tmp_path = os.path.join(out_dir, f".tmp_{os.getpid()}_{stem}.npy")
+    np.save(tmp_path, arr)
+    os.replace(tmp_path, npy_path)
+    now_utc = datetime.datetime.now(datetime.timezone.utc)
+    elapsed_s = round(time.time() - entry.get("t0", time.time()), 2)
+    meta = {
+        "asset_id": asset_id,
+        "file": stem + ".npy",
+        "format": "numpy .npy, dtype int16 little-endian, shape (N, 3), columns X,Y,Z in raw counts",
+        "rate_hz": int(rate_hz),
+        "scale_ms2_per_lsb": scale_ms2,
+        "sample_count": int(arr.shape[0]),
+        "frames_expected": int(total_seqs),
+        "frames_received": int(len(entry["frames"])),
+        "dropped_count": int(dropped),
+        "collection_and_transfer_sec": elapsed_s,
+        "start_utc": now_utc.isoformat(),
+        "burst_id": int(burst_id),
+    }
+    with open(os.path.join(out_dir, stem + ".json"), "w", encoding="utf-8") as jf:
+        json.dump(meta, jf, indent=2)
+    print(f"💾 [RAW BURST] Saved {asset_id} burst={burst_id} ({arr.shape[0]} samples @ {rate_hz} Hz, {len(entry['frames'])}/{total_seqs} frames in {elapsed_s}s) to {npy_path}")
+
+def _process_raw_frame(asset_id, frame_bytes, raw_dir, mqtt_client=None, gateway_id="rpi5-iaa-node-01", asset_name="", auto_record=False):
+    if not auto_record and asset_id not in _active_streaming_nodes:
+        for k in [k for k in _raw_burst_buffers if k[0] == asset_id]:
+            del _raw_burst_buffers[k]
+        return
     if len(frame_bytes) < 24:
         return
     pay_len = frame_bytes[5]
@@ -52,30 +94,81 @@ def _process_raw_frame(asset_id, frame_bytes, raw_dir):
     if crc_calc != crc_recv:
         return
     burst_id, seq, total_seqs, rate_hz, scale_lsb, dropped = struct.unpack_from("<HHHHHI", frame_bytes, 6)
+    # Finalize any older incomplete burst for this asset if a new burst_id started
+    for old_key in [k for k in list(_raw_burst_buffers.keys()) if k[0] == asset_id and k[1] != burst_id]:
+        old_entry = _raw_burst_buffers.pop(old_key)
+        if old_entry["frames"]:
+            _finalize_raw_burst(asset_id, old_key[1], old_entry, raw_dir)
+
     key = (asset_id, burst_id)
-    entry = _raw_burst_buffers.setdefault(key, {"total": total_seqs, "rate": rate_hz, "scale": scale_lsb, "dropped": dropped, "frames": {}})
-    entry["frames"][seq] = bytes(frame_bytes[20:20 + pay_len])
-    if len(entry["frames"]) == total_seqs:
-        writer = RawBurstWriter(raw_dir, asset_id, rate_hz, 9.80665 / float(scale_lsb or 2000))
-        scale_ms2 = 9.80665 / float(scale_lsb or 2000)
-        ts_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S")
-        csv_dir = os.path.join(raw_dir, asset_id)
-        os.makedirs(csv_dir, exist_ok=True)
-        csv_path = os.path.join(csv_dir, f"burst_{ts_str}_{rate_hz}Hz.csv")
-        dt_us = 1000000.0 / float(rate_hz or 8000)
-        sample_idx = 0
-        with open(csv_path, "w", encoding="utf-8") as cf:
-            cf.write("timestamp_us,x_ms2,y_ms2,z_ms2\n")
-            for s in range(total_seqs):
-                chunk = entry["frames"][s]
-                writer.write_samples(chunk, dropped=dropped if s == 0 else 0)
-                for off in range(0, len(chunk), 6):
-                    x, y, z = struct.unpack_from("<hhh", chunk, off)
-                    cf.write(f"{int(sample_idx * dt_us)},{x * scale_ms2:.6f},{y * scale_ms2:.6f},{z * scale_ms2:.6f}\n")
-                    sample_idx += 1
-        writer.close()
+    entry = _raw_burst_buffers.setdefault(key, {"total": total_seqs, "rate": rate_hz, "scale": scale_lsb, "dropped": dropped, "t0": time.time(), "frames": {}})
+    payload_raw = bytes(frame_bytes[20:20 + pay_len])
+    entry["frames"][seq] = payload_raw
+
+    n_recv = len(entry["frames"])
+    if n_recv == 1 or n_recv % 250 == 0:
+        print(f"📊 [RAW BURST RX] {asset_id} burst={burst_id}: {n_recv}/{total_seqs} frames @ {rate_hz} Hz")
+
+    # Publish genuine 2 Hz live dashboard telemetry directly from measured ADXL382 raw samples during burst transfer
+    now_t = time.time()
+    if mqtt_client and (now_t - _last_raw_live_pub.get(asset_id, 0.0)) >= 0.5 and len(payload_raw) >= 6:
+        _last_raw_live_pub[asset_id] = now_t
+        try:
+            import numpy as np
+            usable_c = (len(payload_raw) // 6) * 6
+            chunk_arr = np.frombuffer(payload_raw[:usable_c], dtype="<i2").reshape(-1, 3).astype(np.float64)
+            scale_ms2 = 9.80665 / float(scale_lsb or 2000)
+            chunk_ms2 = chunk_arr * scale_ms2
+            mean_xyz = chunk_ms2.mean(axis=0)
+            base = _raw_dc_baseline.get(asset_id)
+            if base is None:
+                base = mean_xyz
+            else:
+                base = 0.9 * base + 0.1 * mean_xyz
+            _raw_dc_baseline[asset_id] = base
+            dyn = chunk_ms2 - base
+            ax_val = float(np.sqrt(np.mean(dyn[:, 0] ** 2)))
+            ay_val = float(np.sqrt(np.mean(dyn[:, 1] ** 2)))
+            az_val = float(np.sqrt(np.mean(dyn[:, 2] ** 2)))
+            dt_chunk = float(chunk_arr.shape[0]) / float(rate_hz or 8000)
+            vx_val = float(np.sqrt(np.mean((np.cumsum(dyn[:, 0]) / float(rate_hz or 8000)) ** 2))) if dt_chunk > 0 else 0.0
+            vy_val = float(np.sqrt(np.mean((np.cumsum(dyn[:, 1]) / float(rate_hz or 8000)) ** 2))) if dt_chunk > 0 else 0.0
+            kin = process_sensor_kinematics(asset_id, vx_val, vy_val, ax_val, ay_val, sample_rate_hz=int(rate_hz))
+            env = _last_node_env.get(asset_id, {})
+            disp_name = asset_name or env.get("name") or f"Sensor Node ({asset_id.split('-')[-1].upper()})"
+            readings = {
+                "vibration_x": kin["vibration_x"],
+                "vibration_y": kin["vibration_y"],
+                "accel_x": kin["accel_x"],
+                "accel_y": kin["accel_y"],
+                "accel_z": round(az_val, 4),
+                "accel_g": kin["accel_g"],
+                "temperature": float(env.get("temperature", 21.0)),
+                "rpm": float(env.get("rpm", 0.0)),
+                "battery_pct": int(env.get("battery_pct", 100)),
+                "sample_rate_hz": int(rate_hz),
+                "burst_state": "active",
+            }
+            if asset_id in _latest_spectrum:
+                readings["spectrum"] = _latest_spectrum[asset_id]
+            live_msg = {
+                "asset_id": asset_id,
+                "asset_name": disp_name,
+                "name": disp_name,
+                "gateway_id": gateway_id,
+                "transport": "ble",
+                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                "sensors": readings,
+                "quality": 100,
+            }
+            if getattr(mqtt_client, "is_connected", lambda: False)():
+                mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(live_msg), qos=0)
+        except Exception:
+            pass
+
+    if n_recv == total_seqs or (seq == total_seqs - 1 and n_recv >= int(total_seqs * 0.98)):
         del _raw_burst_buffers[key]
-        print(f"💾 [RAW BURST] Saved {asset_id} burst={burst_id} ({sample_idx} samples @ {rate_hz} Hz) to {csv_path}")
+        _finalize_raw_burst(asset_id, burst_id, entry, raw_dir)
 
 def _handle_spectrum_packet(asset_id, spec, raw_dir):
     _latest_spectrum[asset_id] = {
@@ -103,81 +196,14 @@ def _handle_spectrum_packet(asset_id, spec, raw_dir):
             f.write(f"{ts},{asset_id},{s['meas_hz']},{s['win_us']},{s['fft_us']},{s['invalid_win']},{s['axis']},{s['db_floor']},{s['db_ref']},{s['rms']},{s['peak']},\"{json.dumps(s['bins'])}\"\n")
     except Exception as e:
         print(f"⚠️ [Spectrum CSV] Failed to write: {e}")
+
 _configured_duty_cycles = {}
 _duty_cycle_start = {}
+_last_standby_announce_time = {}
 _asset_to_ble_address = {}
-_sdcard_storage_enabled = True
-_sdcard_mount_dir = "sdcard_data"
-_raw_dir = os.path.expanduser("~/CM_Data")
-_raw_writers = {}
-_known_ble_addresses = {}
-_throughput_test_mode = False
 _active_serial_conn = None
 _active_ble_clients = {}
 _gateway_event_loop = None
-
-def save_to_sdcard(asset_id: str, payload: dict):
-    """
-    Write genuine 2 Hz summary telemetry and PT100 temperature to CSV.
-    No interpolation or synthetic noise is ever generated.
-    """
-    global _sdcard_storage_enabled, _sdcard_mount_dir
-    if not _sdcard_storage_enabled:
-        return
-    try:
-        import os
-        import csv
-
-        sensors = payload.get("sensors", {})
-        burst_state = sensors.get("burst_state", "active")
-        if burst_state == "sleep":
-            return
-
-        cet_tz = ZoneInfo("Europe/Berlin")
-        now = datetime.datetime.now(cet_tz)
-        today_str = now.strftime("%Y%m%d")
-        test_dir = os.path.join(_sdcard_mount_dir, f"test_{asset_id}_{today_str}")
-        vib_dir = os.path.join(test_dir, "vibration_acceleration")
-        temp_dir = os.path.join(test_dir, "temperature")
-        os.makedirs(vib_dir, exist_ok=True)
-        os.makedirs(temp_dir, exist_ok=True)
-
-        burst_time_str = now.strftime("%Y%m%d_%H%M")
-        vib_csv = os.path.join(vib_dir, f"summary_2hz_{burst_time_str}.csv")
-        vib_exists = os.path.isfile(vib_csv)
-        with open(vib_csv, "a", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            if not vib_exists:
-                writer.writerow([
-                    "timestamp", "asset_id", "source", "sample_rate_hz",
-                    "accel_x_ms2", "accel_y_ms2", "accel_z_ms2", "accel_g", "rpm"
-                ])
-            writer.writerow([
-                now.isoformat(),
-                asset_id,
-                "summary_2Hz",
-                sensors.get("sample_rate_hz", 0),
-                sensors.get("accel_x", 0.0),
-                sensors.get("accel_y", 0.0),
-                sensors.get("accel_z", 0.0),
-                sensors.get("accel_g", 0.0),
-                sensors.get("rpm", 0.0)
-            ])
-
-        temp_csv = os.path.join(temp_dir, f"temp_{burst_time_str}.csv")
-        temp_exists = os.path.isfile(temp_csv)
-        with open(temp_csv, "a", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            if not temp_exists:
-                writer.writerow(["timestamp", "asset_id", "temp_celsius", "battery_pct"])
-            writer.writerow([
-                now.isoformat(),
-                asset_id,
-                sensors.get("temperature", 0.0),
-                sensors.get("battery_pct", 100)
-            ])
-    except Exception:
-        pass
 
 # Default Configuration
 DEFAULT_BROKER_HOST = "localhost"
@@ -193,7 +219,7 @@ ASSET_BASELINES = {
 # Per-sensor velocity tracking for numerical derivative (acceleration a = dv / dt)
 _velocity_history = {}
 
-def process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax=None, explicit_ay=None, sample_rate_hz=12800):
+def process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax=None, explicit_ay=None, sample_rate_hz=8000):
     """
     Standardize vibration kinematics:
     1. Converts velocity from mm/s to m/s (if incoming value > 0.05, it is in mm/s -> divide by 1000).
@@ -367,6 +393,39 @@ class SensorReader:
         }
 
 
+def _dispatch_fw_command(asset_id: str, fw_cmd: dict):
+    """Send compact (<64 B) JSON command to target node over USB Serial and/or BLE NUS RX."""
+    global _active_serial_conn, _active_ble_clients, _asset_to_ble_address, _gateway_event_loop, _last_ctrl_sync_ts
+    _last_ctrl_sync_ts[asset_id] = time.time()
+    cmd_bytes = (json.dumps(fw_cmd, separators=(",", ":")) + "\n").encode("utf-8")
+
+    if _active_serial_conn and _active_serial_conn.is_open:
+        try:
+            _active_serial_conn.write(cmd_bytes)
+            _active_serial_conn.flush()
+            print(f"📡 [USB Control] Sent {fw_cmd} to XIAO over USB Serial.")
+        except Exception:
+            _active_serial_conn = None
+
+    target_ble_addr = _asset_to_ble_address.get(asset_id)
+    for dev_addr, (b_client, b_rx_char) in list(_active_ble_clients.items()):
+        if target_ble_addr and dev_addr != target_ble_addr:
+            continue
+        if b_client and b_client.is_connected and b_rx_char:
+            if _gateway_event_loop and not _gateway_event_loop.is_closed():
+                props = set(getattr(b_rx_char, "properties", []) or [])
+                use_resp = "write-without-response" not in props
+                async def _send_chunked(client=b_client, char=b_rx_char, data=cmd_bytes, resp=use_resp, addr=dev_addr):
+                    try:
+                        for i in range(0, len(data), 20):
+                            await client.write_gatt_char(char, data[i:i+20], response=resp)
+                            await asyncio.sleep(0.015)
+                    except Exception as ex:
+                        print(f"⚠️ [BLE Write Error] {addr}: {ex}")
+                asyncio.run_coroutine_threadsafe(_send_chunked(), _gateway_event_loop)
+                print(f"📡 [BLE Control] Sent {fw_cmd} to {dev_addr} for '{asset_id}'.")
+
+
 async def run_ble_mode(mqtt_client, args):
     """
     Asynchronous Bluetooth Low Energy (BLE) ingestion loop.
@@ -374,22 +433,64 @@ async def run_ble_mode(mqtt_client, args):
     connects wirelessly, and publishes live telemetry packets to Mosquitto MQTT.
     """
     from bleak import BleakScanner, BleakClient
+    global _gateway_event_loop
+    _gateway_event_loop = asyncio.get_running_loop()
 
     print("📡 [BLE Gateway] Starting Bluetooth LE multi-node wireless receiver...")
     print(f"Targeting devices advertising 'IAA-*' or Nordic UART Service ({NUS_SERVICE_UUID})")
 
     connected_addresses = set()
+    connecting_addresses = set()
 
     async def handle_device_connection(device):
         address = device.address
         name = device.name or "IAA-Sensor"
         connected_addresses.add(address)
+        connecting_addresses.add(address)
         line_buffer = ""
 
+        raw_buf = bytearray()
+        ble_asset = f"xiao-{name.split('-')[-1].lower()}" if "-" in name else str(args.asset)
+        if ble_asset and address:
+            _asset_to_ble_address[ble_asset] = address
+
         def handle_rx(_: int, data: bytearray):
-            nonlocal line_buffer
-            text = data.decode("utf-8", errors="replace")
-            line_buffer += text
+            nonlocal line_buffer, ble_asset
+            raw_buf.extend(data)
+            while True:
+                idx = raw_buf.find(b"\xAA\x55IA")
+                if idx == -1:
+                    break
+                if idx > 0:
+                    line_buffer += bytes(raw_buf[:idx]).decode("utf-8", errors="replace")
+                    del raw_buf[:idx]
+                if len(raw_buf) < 24:
+                    return
+                frame_len = 24 + raw_buf[5]
+                if len(raw_buf) < frame_len:
+                    return
+                frame = bytes(raw_buf[:frame_len])
+                del raw_buf[:frame_len]
+                _process_raw_frame(
+                    ble_asset,
+                    frame,
+                    args.raw_dir,
+                    mqtt_client=mqtt_client,
+                    gateway_id=args.gateway_id,
+                    asset_name=_last_node_env.get(ble_asset, {}).get("name", ""),
+                    auto_record=getattr(args, "auto_record", False),
+                )
+            if raw_buf:
+                # Keep trailing 1-3 bytes if they could be the start of 0xAA 0x55 I A
+                tail = 0
+                for k in (3, 2, 1):
+                    if len(raw_buf) >= k and bytes(raw_buf[-k:]) == b"\xAA\x55IA"[:k]:
+                        tail = k
+                        break
+                flush_len = len(raw_buf) - tail
+                if flush_len > 0:
+                    line_buffer += bytes(raw_buf[:flush_len]).decode("utf-8", errors="replace")
+                    del raw_buf[:flush_len]
             while "\n" in line_buffer:
                 line, line_buffer = line_buffer.split("\n", 1)
                 line = line.strip()
@@ -398,6 +499,12 @@ async def run_ble_mode(mqtt_client, args):
                 if line.startswith("{") and line.endswith("}"):
                     try:
                         payload_json = json.loads(line)
+                        # If normal JSON resumed after a raw burst, flush any finished/near-finished burst buffer
+                        for pend_k in [k for k in list(_raw_burst_buffers.keys()) if k[0] == ble_asset]:
+                            pend_e = _raw_burst_buffers.pop(pend_k)
+                            if pend_e["frames"]:
+                                _finalize_raw_burst(ble_asset, pend_k[1], pend_e, args.raw_dir)
+
                         if "meas_hz" in payload_json and "bins" in payload_json:
                             ble_asset = f"xiao-{name.split('-')[-1].lower()}" if "-" in name else str(args.asset)
                             _handle_spectrum_packet(ble_asset, payload_json, args.raw_dir)
@@ -406,17 +513,27 @@ async def run_ble_mode(mqtt_client, args):
                             print(f"💤 [BLE] {name} entering low-power sleep for duty cycle.")
                             continue
 
-                        asset_id = str(payload_json.get("asset_id") or payload_json.get("id") or args.asset).strip()
-                        asset_name = str(payload_json.get("name") or payload_json.get("asset_name") or asset_id.replace("-", " ").title()).strip()
+                        asset_id = str(payload_json.get("asset_id") or payload_json.get("id") or ble_asset or args.asset).strip()
+                        if asset_id:
+                            ble_asset = asset_id
+                        default_friendly = f"Sensor Node ({asset_id.split('-')[-1].upper()})" if "-" in asset_id else asset_id.title()
+                        asset_name = str(payload_json.get("name") or payload_json.get("asset_name") or _last_node_env.get(asset_id, {}).get("name") or default_friendly).strip()
 
                         # Map asset_id to hardware Bluetooth device address for targeted control routing
                         global _asset_to_ble_address
                         if asset_id and address:
                             _asset_to_ble_address[asset_id] = address
 
-                        # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
-                        global _active_streaming_nodes, _last_standby_announce_time, _configured_duty_cycles, _duty_cycle_start
-                        if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
+                        global _active_streaming_nodes, _last_standby_announce_time
+                        is_active_target = getattr(args, "auto_record", False) or (asset_id in _active_streaming_nodes)
+
+                        # Handle standby heartbeat packet
+                        if payload_json.get("burst_state") == "standby":
+                            if is_active_target:
+                                if (time.time() - _last_ctrl_sync_ts.get(asset_id, 0.0)) >= 2.0:
+                                    target_r = int(_configured_sampling_rates.get(asset_id, 8000))
+                                    _dispatch_fw_command(asset_id, {"rate": target_r, "schedule": "continuous", "streaming": True})
+                                continue
                             now_ts = time.time()
                             if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
                                 _last_standby_announce_time[asset_id] = now_ts
@@ -427,22 +544,34 @@ async def run_ble_mode(mqtt_client, args):
                                     "gateway_id": args.gateway_id,
                                     "transport": "ble",
                                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)},
+                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(_configured_sampling_rates.get(asset_id) or payload_json.get("rate") or 8000)},
                                     "quality": 100
                                 }
                                 mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
                                 print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
                             continue
 
-                        # Enforce 10s Burst / 20s Sleep duty cycle synchronized to first packet of each burst
-                        if _configured_duty_cycles.get(asset_id) == "every_30s":
-                            now_dc = time.time()
-                            start_t = _duty_cycle_start.get(asset_id)
-                            if start_t is None or (now_dc - start_t) >= 25.0:
-                                start_t = now_dc
-                                _duty_cycle_start[asset_id] = start_t
-                            if (now_dc - start_t) > 10.2:
-                                continue
+                        # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
+                        if not is_active_target:
+                            if (time.time() - _last_ctrl_sync_ts.get(asset_id, 0.0)) >= 2.0:
+                                _dispatch_fw_command(asset_id, {"streaming": False})
+                            now_ts = time.time()
+                            if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
+                                _last_standby_announce_time[asset_id] = now_ts
+                                standby_msg = {
+                                    "asset_id": asset_id,
+                                    "asset_name": asset_name,
+                                    "name": asset_name,
+                                    "gateway_id": args.gateway_id,
+                                    "transport": "ble",
+                                    "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(_configured_sampling_rates.get(asset_id) or payload_json.get("rate") or 8000)},
+                                    "quality": 100
+                                }
+                                mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
+                                print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
+                            continue
+
                         if not hasattr(handle_rx, "_logged"):
                             handle_rx._logged = True
                             print(f"🔍 [BLE RAW PACKET] {line}")
@@ -452,7 +581,7 @@ async def run_ble_mode(mqtt_client, args):
                         explicit_ay = payload_json.get("accel_y") or payload_json.get("ay")
                         explicit_az = payload_json.get("accel_z") or payload_json.get("az") or 0.0
                         configured_rate = _configured_sampling_rates.get(asset_id)
-                        packet_rate = int(configured_rate or payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)
+                        packet_rate = int(configured_rate or payload_json.get("rate") or payload_json.get("sampling_rate") or 8000)
                         kinematics = process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax, explicit_ay, sample_rate_hz=packet_rate)
 
                         readings = {
@@ -467,6 +596,12 @@ async def run_ble_mode(mqtt_client, args):
                             "battery_pct": int(payload_json.get("battery_pct") if payload_json.get("battery_pct") is not None else payload_json.get("bat", payload_json.get("b", 100))),
                             "sample_rate_hz": kinematics["sample_rate_hz"],
                             "burst_state": str(payload_json.get("burst_state", "active"))
+                        }
+                        _last_node_env[asset_id] = {
+                            "temperature": readings["temperature"],
+                            "rpm": readings["rpm"],
+                            "battery_pct": readings["battery_pct"],
+                            "name": asset_name,
                         }
                         if asset_id in _latest_spectrum:
                             readings["spectrum"] = _latest_spectrum[asset_id]
@@ -487,8 +622,7 @@ async def run_ble_mode(mqtt_client, args):
                                 mqtt_client.publish(topic, json.dumps(msg), qos=0)
                         except Exception:
                             pass
-                        save_to_sdcard(asset_id, msg)
-                        print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [BLE-WIRELESS] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% (12.8 kHz)")
+                        print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [BLE-WIRELESS] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% ({readings['sample_rate_hz']} Hz)")
                     except Exception as err:
                         print(f"[BLE-WARN] Incomplete JSON packet ({err}): {line}")
                 else:
@@ -496,7 +630,7 @@ async def run_ble_mode(mqtt_client, args):
 
         try:
             print(f"🔗 [BLE] Connecting wirelessly to {name} ({address})...")
-            async with BleakClient(address) as client:
+            async with BleakClient(device, timeout=20.0, services=[NUS_SERVICE_UUID]) as client:
                 print(f"✅ [BLE] Connected wirelessly to {name}!")
                 rx_char = None
                 for service in client.services:
@@ -507,7 +641,27 @@ async def run_ble_mode(mqtt_client, args):
                 global _active_ble_clients
                 _active_ble_clients[address] = (client, rx_char)
                 await client.start_notify(NUS_TX_CHAR_UUID, handle_rx)
-                print(f"📥 [BLE] Subscribed to {name} Nordic UART stream. Streaming live...")
+                connecting_addresses.discard(address)
+                print(f"📥 [BLE] Subscribed to {name} Nordic UART stream. Ready.")
+
+                if getattr(args, "auto_record", False) or (ble_asset in _active_streaming_nodes):
+                    await asyncio.sleep(0.2)
+                    target_r = int(_configured_sampling_rates.get(ble_asset, 8000))
+                    _dispatch_fw_command(ble_asset, {"rate": target_r, "schedule": "continuous", "streaming": True})
+                elif mqtt_client and mqtt_client.is_connected():
+                    default_friendly = f"Sensor Node ({ble_asset.split('-')[-1].upper()})" if "-" in ble_asset else ble_asset.title()
+                    standby_msg = {
+                        "asset_id": ble_asset,
+                        "asset_name": default_friendly,
+                        "name": default_friendly,
+                        "gateway_id": args.gateway_id,
+                        "transport": "ble",
+                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                        "sensors": {"burst_state": "standby", "sample_rate_hz": int(_configured_sampling_rates.get(ble_asset, 8000))},
+                        "quality": 100
+                    }
+                    mqtt_client.publish(f"sensors/{ble_asset}/telemetry", json.dumps(standby_msg), qos=0)
+                    print(f"📡 [BLE Discovery] Announced '{ble_asset}' ({default_friendly}) to dashboard in standby.")
 
                 while client.is_connected:
                     await asyncio.sleep(1)
@@ -515,8 +669,11 @@ async def run_ble_mode(mqtt_client, args):
             print(f"⚠️ [BLE] Disconnected from wireless node {name}.")
         except Exception as e:
             print(f"[BLE-ERR] Connection error on {name}: {e}")
+            await asyncio.sleep(1.5)
         finally:
+            connecting_addresses.discard(address)
             connected_addresses.discard(address)
+            _active_ble_clients.pop(address, None)
 
     tasks = set()
     while True:
@@ -524,8 +681,13 @@ async def run_ble_mode(mqtt_client, args):
             # Clean up finished tasks
             tasks = {t for t in tasks if not t.done()}
 
+            # Pause active BLE scanning while a connection GATT handshake is in progress (prevents macOS CoreBluetooth disconnect)
+            if connecting_addresses:
+                await asyncio.sleep(0.5)
+                continue
+
             # Scan for advertising sensor nodes not yet connected
-            devices = await BleakScanner.discover(timeout=4.0, return_adv=True)
+            devices = await BleakScanner.discover(timeout=3.5, return_adv=True)
             for d, adv in devices.values():
                 name = d.name or adv.local_name or ""
                 uuids = [u.lower() for u in (adv.service_uuids or [])]
@@ -533,6 +695,7 @@ async def run_ble_mode(mqtt_client, args):
                     print(f"🎯 [BLE] Discovered new wireless sensor: '{name}' ({d.address}) RSSI: {adv.rssi} dBm")
                     task = asyncio.create_task(handle_device_connection(d))
                     tasks.add(task)
+                    break
 
             await asyncio.sleep(2)
         except asyncio.CancelledError:
@@ -582,14 +745,19 @@ async def run_serial_worker(mqtt_client, args):
                         if "meas_hz" in data and "bins" in data:
                             _handle_spectrum_packet(str(data.get("asset_id") or args.asset).strip(), data, args.raw_dir)
                             continue
+                        if "log" in data and "id" not in data and "asset_id" not in data:
+                            print(f"[XIAO LOG] {data['log']}")
+                            continue
                         if data.get("burst_state") == "sleep":
                             continue
 
                         asset_id = str(data.get("asset_id") or data.get("id") or args.asset).strip()
+                        if not asset_id:
+                            continue
                         asset_name = str(data.get("name") or data.get("asset_name") or asset_id.replace('-', ' ').title()).strip()
 
                         # Strict Admin Control: Only stream if explicitly activated in Test Design (unless --auto-record is active)
-                        global _active_streaming_nodes, _last_standby_announce_time, _configured_duty_cycles, _duty_cycle_start
+                        global _active_streaming_nodes, _last_standby_announce_time
                         if not getattr(args, 'auto_record', False) and asset_id not in _active_streaming_nodes:
                             now_ts = time.time()
                             if (now_ts - _last_standby_announce_time.get(asset_id, 0.0)) >= 5.0 and mqtt_client and mqtt_client.is_connected():
@@ -599,30 +767,20 @@ async def run_serial_worker(mqtt_client, args):
                                     "asset_name": asset_name,
                                     "name": asset_name,
                                     "gateway_id": args.gateway_id,
-                                    "transport": "ble",
+                                    "transport": "usb_serial",
                                     "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(payload_json.get("rate") or payload_json.get("sampling_rate") or 12800)},
+                                    "sensors": {"burst_state": "standby", "sample_rate_hz": int(data.get("rate") or data.get("sampling_rate") or 8000)},
                                     "quality": 100
                                 }
                                 mqtt_client.publish(f"sensors/{asset_id}/telemetry", json.dumps(standby_msg), qos=0)
-                                print(f"📡 [BLE Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
+                                print(f"📡 [USB Discovery] Announced '{asset_id}' ({asset_name}) to dashboard in standby.")
                             continue
-
-                        # Enforce 10s Burst / 20s Sleep duty cycle synchronized to first packet of each burst
-                        if _configured_duty_cycles.get(asset_id) == "every_30s":
-                            now_dc = time.time()
-                            start_t = _duty_cycle_start.get(asset_id)
-                            if start_t is None or (now_dc - start_t) >= 25.0:
-                                start_t = now_dc
-                                _duty_cycle_start[asset_id] = start_t
-                            if (now_dc - start_t) > 10.2:
-                                continue
                         raw_vx = float(data.get("vibration_x") if data.get("vibration_x") is not None else data.get("vx", data.get("vib_x", 0.0)))
                         raw_vy = float(data.get("vibration_y") if data.get("vibration_y") is not None else data.get("vy", data.get("vib_y", 0.0)))
                         explicit_ax = data.get("accel_x") or data.get("ax")
                         explicit_ay = data.get("accel_y") or data.get("ay")
                         configured_rate = _configured_sampling_rates.get(asset_id)
-                        packet_rate = int(data.get("rate") or data.get("sampling_rate") or configured_rate or 12800)
+                        packet_rate = int(configured_rate or data.get("rate") or data.get("sampling_rate") or 8000)
                         kinematics = process_sensor_kinematics(asset_id, raw_vx, raw_vy, explicit_ax, explicit_ay, sample_rate_hz=packet_rate)
 
                         readings = {
@@ -656,8 +814,7 @@ async def run_serial_worker(mqtt_client, args):
                                 mqtt_client.publish(topic, json.dumps(payload), qos=0)
                         except Exception:
                             pass
-                        save_to_sdcard(asset_id, payload)
-                        print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [USB-SERIAL] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% (12.8 kHz)")
+                        print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [USB-SERIAL] [{asset_id} ({asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings['accel_x']:.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings['battery_pct']}% ({readings['sample_rate_hz']} Hz)")
                     except Exception as err:
                         print(f"[SERIAL-WARN] Incomplete packet ({err}): {line_str}")
                 else:
@@ -711,43 +868,37 @@ def main():
 
             # Track per-node active streaming state, sampling rate & duty cycle at the gateway level
             global _active_streaming_nodes, _configured_sampling_rates, _configured_duty_cycles, _duty_cycle_start
+            fw_cmd = {}
             if "sampling_rate" in ctrl or "rate" in ctrl:
-                target_rate = int(ctrl.get("sampling_rate") or ctrl.get("rate") or 12800)
+                target_rate = int(ctrl.get("sampling_rate") or ctrl.get("rate") or 8000)
                 _configured_sampling_rates[asset_id] = target_rate
+                fw_cmd["rate"] = target_rate
                 print(f"⚙️ [Gateway Config] Sensor node '{asset_id}' sampling rate updated to {target_rate} Hz.")
             if "duty_cycle" in ctrl or "schedule" in ctrl:
                 dc = str(ctrl.get("duty_cycle") or ctrl.get("schedule") or "every_30s")
                 _configured_duty_cycles[asset_id] = dc
                 _duty_cycle_start[asset_id] = None
                 print(f"⏱️ [Gateway Config] Sensor node '{asset_id}' duty cycle updated to '{dc}'.")
-            if "streaming" in ctrl:
-                if ctrl["streaming"]:
+            if "streaming" in ctrl or "active" in ctrl:
+                is_stream = bool(ctrl["streaming"] if "streaming" in ctrl else ctrl["active"])
+                fw_cmd["streaming"] = is_stream
+                if is_stream:
                     _active_streaming_nodes.add(asset_id)
                     _duty_cycle_start[asset_id] = None
+                    fw_cmd["rate"] = int(_configured_sampling_rates.get(asset_id, 8000))
+                    fw_cmd["schedule"] = "continuous"
                     print(f"🟢 [Gateway Streaming] Sensor node '{asset_id}' streaming ACTIVE.")
                 else:
                     _active_streaming_nodes.discard(asset_id)
+                    for k in [k for k in list(_raw_burst_buffers.keys()) if k[0] == asset_id]:
+                        del _raw_burst_buffers[k]
                     print(f"🔴 [Gateway Streaming] Sensor node '{asset_id}' streaming PAUSED.")
+            elif asset_id in _active_streaming_nodes and fw_cmd:
+                fw_cmd["streaming"] = True
+                fw_cmd["schedule"] = "continuous"
 
-            # Send over active USB Serial if matching or generic
-            global _active_serial_conn
-            if _active_serial_conn and _active_serial_conn.is_open:
-                cmd_line = (json.dumps(ctrl) + "\n").encode('utf-8')
-                _active_serial_conn.write(cmd_line)
-                _active_serial_conn.flush()
-                print(f"📡 [USB Control] Forwarded command to Seeed Studio XIAO over USB Serial.")
-
-            # Send over active BLE client: targeted to specific device if mapped, or broadcast to all if unmapped
-            global _active_ble_clients, _asset_to_ble_address, _gateway_event_loop
-            target_ble_addr = _asset_to_ble_address.get(asset_id)
-            for dev_addr, (b_client, b_rx_char) in list(_active_ble_clients.items()):
-                if target_ble_addr and dev_addr != target_ble_addr:
-                    continue
-                if b_client and b_client.is_connected and b_rx_char:
-                    cmd_bytes = (json.dumps(ctrl) + "\n").encode('utf-8')
-                    if _gateway_event_loop and not _gateway_event_loop.is_closed():
-                        asyncio.run_coroutine_threadsafe(b_client.write_gatt_char(b_rx_char, cmd_bytes, response=False), _gateway_event_loop)
-                    print(f"📡 [BLE Control] Forwarded command to wireless sensor node {dev_addr} for '{asset_id}'.")
+            if fw_cmd:
+                _dispatch_fw_command(asset_id, fw_cmd)
         except Exception as ex:
             print(f"⚠️ [Gateway Control Error] Failed to route control message: {ex}")
 
@@ -832,7 +983,7 @@ def main():
 
             msg_str = json.dumps(payload)
             client.publish(topic, msg_str, qos=0)
-            print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [{current_asset_id} ({current_asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings.get('accel_x', 0.0):.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings.get('battery_pct', 100)}% (12.8 kHz)")
+            print(f"[{datetime.datetime.now().strftime('%H:%M:%S')}] [{current_asset_id} ({current_asset_name})] VelX: {readings['vibration_x']:.4f} m/s | AccelX: {readings.get('accel_x', 0.0):.2f} m/s² | Temp: {readings['temperature']:.1f} °C | RPM: {readings['rpm']:.0f} | Battery: {readings.get('battery_pct', 100)}% ({readings.get('sample_rate_hz', 8000)} Hz)")
 
             time.sleep(args.interval)
     except KeyboardInterrupt:
