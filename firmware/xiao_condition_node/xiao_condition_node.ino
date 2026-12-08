@@ -1424,9 +1424,11 @@ static void processIncomingCommand(const char *cmdStr) {
   }
 
   // Look for streaming activation/pause
-  if (strstr(cmdStr, "\"streaming\":false") || strstr(cmdStr, "\"active\":false")) {
+  if (strstr(cmdStr, "\"streaming\":false") || strstr(cmdStr, "\"streaming\": false") ||
+      strstr(cmdStr, "\"active\":false") || strstr(cmdStr, "\"active\": false")) {
     s_isStreamingActive = false;
-  } else if (strstr(cmdStr, "\"streaming\":true") || strstr(cmdStr, "\"active\":true")) {
+  } else if (strstr(cmdStr, "\"streaming\":true") || strstr(cmdStr, "\"streaming\": true") ||
+             strstr(cmdStr, "\"active\":true") || strstr(cmdStr, "\"active\": true")) {
     s_isStreamingActive = true;
   }
 }
@@ -1623,6 +1625,16 @@ void loop() {
         snprintf(specBuf + pos, sizeof(specBuf) - pos, "]}\n");
         bleuart.print(specBuf);
       }
+    }
+  }
+
+  if (!s_isStreamingActive) {
+    static uint32_t s_lastStandbyMs = 0;
+    if (now - s_lastStandbyMs >= 5000UL && bleuart.notifyEnabled()) {
+      s_lastStandbyMs = now;
+      char sb[96];
+      snprintf(sb, sizeof(sb), "{\"asset_id\":\"%s\",\"burst_state\":\"standby\"}\n", g_effectiveAssetId);
+      bleuart.print(sb);
     }
   }
 
