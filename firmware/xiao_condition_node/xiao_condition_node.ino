@@ -897,21 +897,21 @@ static const char *g_effectiveAssetName = ASSET_NAME;
 static bool s_linkReportPending = false;
 static unsigned long s_linkConnectMs = 0;
 
+static uint8_t s_linkUpgradeStep = 0;
+
 void connectCallback(uint16_t conn_handle) {
-  BLEConnection *conn = Bluefruit.Connection(conn_handle);
-  if (conn) {
-    conn->requestMtuExchange(247);
-    conn->requestDataLengthUpdate();
-    conn->requestPHY(BLE_GAP_PHY_2MBPS);
-  }
+  (void)conn_handle;
+  s_linkUpgradeStep = 1;
   s_linkReportPending = true;
   s_linkConnectMs = millis();
   if (Serial) {
-    Serial.println("{\"log\":\"[BLE] Central connected, negotiating MTU/DLE/PHY...\"}");
+    Serial.println("{\"log\":\"[BLE] Central connected; deferring link upgrades until GATT discovery completes...\"}");
   }
 }
 
 void disconnectCallback(uint16_t conn_handle, uint8_t reason) {
+  (void)conn_handle;
+  s_linkUpgradeStep = 0;
   if (Serial) {
     Serial.print("{\"log\":\"[BLE] Central disconnected, reason=0x");
     Serial.print(reason, HEX);
@@ -1435,7 +1435,22 @@ void loop() {
   unsigned long now = millis();
 
 #if HAS_BLE
-  if (s_linkReportPending && Bluefruit.connected() && (now - s_linkConnectMs >= 2000UL)) {
+  if (s_linkUpgradeStep > 0 && Bluefruit.connected()) {
+    BLEConnection *conn = Bluefruit.Connection(0);
+    unsigned long connElapsed = now - s_linkConnectMs;
+    if (s_linkUpgradeStep == 1 && connElapsed >= 1000UL) {
+      s_linkUpgradeStep = 2;
+      if (conn && conn->getMtu() < 247) conn->requestMtuExchange(247);
+    } else if (s_linkUpgradeStep == 2 && connElapsed >= 1400UL) {
+      s_linkUpgradeStep = 3;
+      if (conn && conn->getDataLength() < 251) conn->requestDataLengthUpdate();
+    } else if (s_linkUpgradeStep == 3 && connElapsed >= 1800UL) {
+      s_linkUpgradeStep = 0;
+      if (conn && conn->getPHY() != BLE_GAP_PHY_2MBPS) conn->requestPHY(BLE_GAP_PHY_2MBPS);
+    }
+  }
+
+  if (s_linkReportPending && Bluefruit.connected() && (now - s_linkConnectMs >= 2200UL)) {
     s_linkReportPending = false;
     BLEConnection *conn = Bluefruit.Connection(0);
     uint16_t mtu = conn ? conn->getMtu() : 23;

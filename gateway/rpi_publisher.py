@@ -630,43 +630,53 @@ async def run_ble_mode(mqtt_client, args):
 
         try:
             print(f"🔗 [BLE] Connecting wirelessly to {name} ({address})...")
-            async with BleakClient(device, timeout=20.0, services=[NUS_SERVICE_UUID]) as client:
-                print(f"✅ [BLE] Connected wirelessly to {name}!")
-                rx_char = None
-                for service in client.services:
-                    for char in service.characteristics:
-                        if char.uuid.lower() == NUS_RX_CHAR_UUID.lower():
-                            rx_char = char
-                            break
-                global _active_ble_clients
-                _active_ble_clients[address] = (client, rx_char)
-                await client.start_notify(NUS_TX_CHAR_UUID, handle_rx)
-                connecting_addresses.discard(address)
-                print(f"📥 [BLE] Subscribed to {name} Nordic UART stream. Ready.")
+            last_conn_err = None
+            for attempt in range(5):
+                try:
+                    async with BleakClient(device, timeout=15.0, services=[NUS_SERVICE_UUID]) as client:
+                        last_conn_err = None
+                        print(f"✅ [BLE] Connected wirelessly to {name}!")
+                        rx_char = None
+                        for service in client.services:
+                            for char in service.characteristics:
+                                if char.uuid.lower() == NUS_RX_CHAR_UUID.lower():
+                                    rx_char = char
+                                    break
+                        global _active_ble_clients
+                        _active_ble_clients[address] = (client, rx_char)
+                        await client.start_notify(NUS_TX_CHAR_UUID, handle_rx)
+                        connecting_addresses.discard(address)
+                        print(f"📥 [BLE] Subscribed to {name} Nordic UART stream. Ready.")
 
-                if getattr(args, "auto_record", False) or (ble_asset in _active_streaming_nodes):
-                    await asyncio.sleep(0.2)
-                    target_r = int(_configured_sampling_rates.get(ble_asset, 8000))
-                    _dispatch_fw_command(ble_asset, {"rate": target_r, "schedule": "continuous", "streaming": True})
-                elif mqtt_client and mqtt_client.is_connected():
-                    default_friendly = f"Sensor Node ({ble_asset.split('-')[-1].upper()})" if "-" in ble_asset else ble_asset.title()
-                    standby_msg = {
-                        "asset_id": ble_asset,
-                        "asset_name": default_friendly,
-                        "name": default_friendly,
-                        "gateway_id": args.gateway_id,
-                        "transport": "ble",
-                        "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
-                        "sensors": {"burst_state": "standby", "sample_rate_hz": int(_configured_sampling_rates.get(ble_asset, 8000))},
-                        "quality": 100
-                    }
-                    mqtt_client.publish(f"sensors/{ble_asset}/telemetry", json.dumps(standby_msg), qos=0)
-                    print(f"📡 [BLE Discovery] Announced '{ble_asset}' ({default_friendly}) to dashboard in standby.")
+                        if getattr(args, "auto_record", False) or (ble_asset in _active_streaming_nodes):
+                            await asyncio.sleep(0.2)
+                            target_r = int(_configured_sampling_rates.get(ble_asset, 8000))
+                            _dispatch_fw_command(ble_asset, {"rate": target_r, "schedule": "continuous", "streaming": True})
+                        elif mqtt_client and mqtt_client.is_connected():
+                            default_friendly = f"Sensor Node ({ble_asset.split('-')[-1].upper()})" if "-" in ble_asset else ble_asset.title()
+                            standby_msg = {
+                                "asset_id": ble_asset,
+                                "asset_name": default_friendly,
+                                "name": default_friendly,
+                                "gateway_id": args.gateway_id,
+                                "transport": "ble",
+                                "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                                "sensors": {"burst_state": "standby", "sample_rate_hz": int(_configured_sampling_rates.get(ble_asset, 8000))},
+                                "quality": 100
+                            }
+                            mqtt_client.publish(f"sensors/{ble_asset}/telemetry", json.dumps(standby_msg), qos=0)
+                            print(f"📡 [BLE Discovery] Announced '{ble_asset}' ({default_friendly}) to dashboard in standby.")
 
-                while client.is_connected:
-                    await asyncio.sleep(1)
+                        while client.is_connected:
+                            await asyncio.sleep(1)
 
-            print(f"⚠️ [BLE] Disconnected from wireless node {name}.")
+                    print(f"⚠️ [BLE] Disconnected from wireless node {name}.")
+                    break
+                except Exception as conn_ex:
+                    last_conn_err = conn_ex
+                    await asyncio.sleep(0.35)
+            if last_conn_err is not None:
+                raise last_conn_err
         except Exception as e:
             print(f"[BLE-ERR] Connection error on {name}: {e}")
             await asyncio.sleep(1.5)
