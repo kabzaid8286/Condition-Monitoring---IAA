@@ -133,7 +133,7 @@ def _finalize_raw_burst(asset_id, burst_id, entry, raw_dir):
         return
     arr = np.frombuffer(raw[:usable], dtype="<i2").reshape(-1, 3)
     now_local = datetime.datetime.now()
-    out_dir = os.path.join(raw_dir, asset_id)
+    out_dir = os.path.join(raw_dir, asset_id, "acceleration")
     os.makedirs(out_dir, exist_ok=True)
     stem = f"burst_{now_local.strftime('%Y%m%d_%H%M%S')}_{rate_hz}Hz"
     npy_path = os.path.join(out_dir, stem + ".npy")

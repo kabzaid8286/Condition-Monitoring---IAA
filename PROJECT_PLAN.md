@@ -84,7 +84,7 @@
 
 ## Phase 5.13: True Hardware-Sampled 10-Second BLE Raw NumPy Burst Pipeline (Completed)
 - [x] **Genuine ADXL382 Framed BLE Bursts**: Implemented CRC32-verified binary burst framing (`0xAA 0x55 I A`, 32 `int16` XYZ samples per packet) in `xiao_condition_node.ino` over chunked 4,096-sample internal SRAM buffers with datasheet-verified ODR configuration (`1,000`, `8,000`, `16,000` Hz) and on-chip 1,024-point dB FFT.
-- [x] **10-Second Atomic NumPy (`.npy` + `.json`) Storage**: Verified zero-drop live wireless capture on `IAA-xiao-bafdedc8` into `sdcard_data/<asset_id>/burst_<local_ts>_<rate>Hz.npy` (`(10000, 3)` at 1,000 Hz in ~21 s; `(80000, 3)` at 8,000 Hz in ~58 s; `(160000, 3)` at 16,000 Hz).
+- [x] **10-Second Atomic NumPy (`.npy` + `.json`) Storage**: Verified zero-drop live wireless capture on `IAA-xiao-bafdedc8` into `sdcard_data/<asset_id>/acceleration/burst_<local_ts>_<rate>Hz.npy` (`(10000, 3)` at 1,000 Hz in ~21 s; `(80000, 3)` at 8,000 Hz in ~58 s; `(160000, 3)` at 16,000 Hz).
 - [x] **Reliable BLE Control & Continuous 2 Hz Dashboard Feed**: Fixed `_gateway_event_loop` initialization in `--mode ble`, compact `<55 B` chunked BLE NUS command sync, scan-pause during GATT service discovery, and live 2 Hz dashboard telemetry derived directly from incoming raw ADXL382 burst frames.
 - [x] **Codebase Hygiene**: Purged dead PSRAM bit-bang stubs, duplicate 2 Hz summary `.npy` writers, hardcoded `12.8 kHz` labels, and `.bak` files.
 
