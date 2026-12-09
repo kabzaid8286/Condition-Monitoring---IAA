@@ -35,12 +35,93 @@ _configured_sampling_rates = {}
 _latest_spectrum = {}
 _raw_burst_buffers = {}
 _last_raw_live_pub = {}
+_last_raw_fft_ts = {}
 _raw_dc_baseline = {}
 _last_node_env = {}
+_last_fw_json_ts = {}
 _last_ctrl_sync_ts = {}
+_temp_session_buffers = {}
+
+
+def _flush_pt100_temperature(asset_id: str, force: bool = False, close_session: bool = False):
+    """Persist genuine 2 Hz PT100 temperature probe time-series into dedicated sdcard_data/<asset_id>/temperature/ NumPy folder."""
+    buf = _temp_session_buffers.get(asset_id)
+    if not buf or not buf["rows"]:
+        if close_session:
+            _temp_session_buffers.pop(asset_id, None)
+        return
+    now_t = time.time()
+    if not force and len(buf["rows"]) > 1 and (now_t - buf["last_flush"]) < 2.0:
+        return
+    import numpy as np
+    os.makedirs(buf["dir"], exist_ok=True)
+    arr = np.array(buf["rows"], dtype="<f8")  # shape (M, 3): [unix_timestamp_s, elapsed_sec, temp_celsius]
+    tmp_path = os.path.join(buf["dir"], f".tmp_{os.getpid()}_{buf['stem']}.npy")
+    np.save(tmp_path, arr)
+    os.replace(tmp_path, buf["npy_path"])
+    buf["last_flush"] = now_t
+    temps = arr[:, 2]
+    meta = {
+        "asset_id": asset_id,
+        "file": buf["stem"] + ".npy",
+        "format": "numpy .npy, dtype float64 little-endian, shape (M, 3), columns [unix_timestamp_s, elapsed_sec, temp_celsius]",
+        "sensor": "PT100 3-wire RTD via ADS1220 24-bit ADC (IEC 60751 Callendar-Van Dusen)",
+        "sampling_rate_hz": 2.0,
+        "sample_count": int(arr.shape[0]),
+        "duration_sec": round(float(arr[-1, 1]), 2),
+        "min_temp_c": round(float(temps.min()), 2),
+        "max_temp_c": round(float(temps.max()), 2),
+        "mean_temp_c": round(float(temps.mean()), 2),
+        "latest_temp_c": round(float(temps[-1]), 2),
+        "start_local": buf["start_local"],
+        "last_update_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+    }
+    with open(buf["json_path"], "w", encoding="utf-8") as jf:
+        json.dump(meta, jf, indent=2)
+    if close_session:
+        print(f"🌡️ [PT100 SAVED] Closed {asset_id} temperature session ({arr.shape[0]} samples, {meta['min_temp_c']}–{meta['max_temp_c']} °C) -> {buf['npy_path']}")
+        _temp_session_buffers.pop(asset_id, None)
+
+
+def _record_pt100_temperature(asset_id: str, temp_c: float, raw_dir: str):
+    """Record a genuine hardware PT100 probe measurement into the dedicated temperature NumPy folder."""
+    if not math.isfinite(temp_c) or temp_c <= -100.0 or temp_c >= 500.0:
+        return
+    now_t = time.time()
+    buf = _temp_session_buffers.get(asset_id)
+    if buf is not None and buf["rows"]:
+        # Drop duplicate packet if delivered over both USB and BLE within 150 ms
+        if (now_t - buf["rows"][-1][0]) < 0.15:
+            return
+    if buf is None:
+        now_local = datetime.datetime.now()
+        temp_dir = os.path.join(raw_dir, asset_id, "temperature")
+        os.makedirs(temp_dir, exist_ok=True)
+        stem = f"temp_{now_local.strftime('%Y%m%d_%H%M%S')}_2Hz"
+        buf = {
+            "t0": now_t,
+            "last_flush": 0.0,
+            "dir": temp_dir,
+            "stem": stem,
+            "npy_path": os.path.join(temp_dir, stem + ".npy"),
+            "json_path": os.path.join(temp_dir, stem + ".json"),
+            "start_local": now_local.isoformat(),
+            "rows": [],
+        }
+        _temp_session_buffers[asset_id] = buf
+        print(f"🌡️ [PT100 LOGGING] Recording real PT100 probe data to {buf['npy_path']}")
+    elapsed = round(now_t - buf["t0"], 3)
+    buf["rows"].append((now_t, elapsed, round(float(temp_c), 3)))
+    _flush_pt100_temperature(asset_id, force=(len(buf["rows"]) == 1))
+
+
+import atexit
+atexit.register(lambda: [_flush_pt100_temperature(a, force=True, close_session=True) for a in list(_temp_session_buffers.keys())])
+
 
 def _finalize_raw_burst(asset_id, burst_id, entry, raw_dir):
     import numpy as np
+    _flush_pt100_temperature(asset_id, force=True, close_session=False)
     total_seqs = entry["total"]
     rate_hz = entry["rate"]
     scale_lsb = entry["scale"]
@@ -61,6 +142,7 @@ def _finalize_raw_burst(asset_id, burst_id, entry, raw_dir):
     os.replace(tmp_path, npy_path)
     now_utc = datetime.datetime.now(datetime.timezone.utc)
     elapsed_s = round(time.time() - entry.get("t0", time.time()), 2)
+    latest_temp = _last_node_env.get(asset_id, {}).get("temperature")
     meta = {
         "asset_id": asset_id,
         "file": stem + ".npy",
@@ -72,6 +154,8 @@ def _finalize_raw_burst(asset_id, burst_id, entry, raw_dir):
         "frames_received": int(len(entry["frames"])),
         "dropped_count": int(dropped),
         "collection_and_transfer_sec": elapsed_s,
+        "pt100_temp_c_latest": round(float(latest_temp), 2) if latest_temp is not None else None,
+        "temperature_folder": f"{asset_id}/temperature/",
         "start_utc": now_utc.isoformat(),
         "burst_id": int(burst_id),
     }
@@ -101,7 +185,9 @@ def _process_raw_frame(asset_id, frame_bytes, raw_dir, mqtt_client=None, gateway
             _finalize_raw_burst(asset_id, old_key[1], old_entry, raw_dir)
 
     key = (asset_id, burst_id)
-    entry = _raw_burst_buffers.setdefault(key, {"total": total_seqs, "rate": rate_hz, "scale": scale_lsb, "dropped": dropped, "t0": time.time(), "frames": {}})
+    now_t = time.time()
+    entry = _raw_burst_buffers.setdefault(key, {"total": total_seqs, "rate": rate_hz, "scale": scale_lsb, "dropped": dropped, "t0": now_t, "last_rx": now_t, "frames": {}})
+    entry["last_rx"] = now_t
     payload_raw = bytes(frame_bytes[20:20 + pay_len])
     entry["frames"][seq] = payload_raw
 
@@ -109,9 +195,43 @@ def _process_raw_frame(asset_id, frame_bytes, raw_dir, mqtt_client=None, gateway
     if n_recv == 1 or n_recv % 250 == 0:
         print(f"📊 [RAW BURST RX] {asset_id} burst={burst_id}: {n_recv}/{total_seqs} frames @ {rate_hz} Hz")
 
-    # Publish genuine 2 Hz live dashboard telemetry directly from measured ADXL382 raw samples during burst transfer
-    now_t = time.time()
-    if mqtt_client and (now_t - _last_raw_live_pub.get(asset_id, 0.0)) >= 0.5 and len(payload_raw) >= 6:
+    # Keep 1 Hz real FFT spectrum updated from genuine incoming raw ADXL382 samples during burst transfers
+    if n_recv >= 32 and (now_t - _last_raw_fft_ts.get(asset_id, 0.0)) >= 1.0:
+        _last_raw_fft_ts[asset_id] = now_t
+        try:
+            import numpy as np
+            recent_keys = sorted(entry["frames"])[-32:]
+            raw_1k = b"".join(entry["frames"][k] for k in recent_keys)
+            u1k = (len(raw_1k) // 6) * 6
+            if u1k >= 1024 * 6:
+                blk = np.frombuffer(raw_1k[u1k - 1024 * 6:u1k], dtype="<i2").reshape(1024, 3).astype(np.float64)
+                sc = 9.80665 / float(scale_lsb or 2000)
+                ac = (blk - blk.mean(axis=0)) * sc
+                rms_axes = np.sqrt(np.mean(ac ** 2, axis=0))
+                ax_idx = int(np.argmax(rms_axes))
+                sig = ac[:, ax_idx]
+                win = np.hanning(1024)
+                mag = np.abs(np.fft.rfft(sig * win)) * (2.0 / np.sum(win))
+                grp = mag[1:513].reshape(64, 8).max(axis=1)
+                db = 20.0 * np.log10(np.maximum(grp, 1e-6) / 10.0)
+                bins_u8 = np.clip(np.round((db - (-60.0)) * (255.0 / 60.0)), 0, 255).astype(int).tolist()
+                _latest_spectrum[asset_id] = {
+                    "meas_hz": int(rate_hz),
+                    "win_us": int(round(1024.0 * 1e6 / float(rate_hz or 8000))),
+                    "fft_us": 0,
+                    "invalid_win": 0,
+                    "axis": ("X", "Y", "Z")[ax_idx],
+                    "db_floor": -60,
+                    "db_ref": 10.0,
+                    "rms": round(float(rms_axes[ax_idx]), 4),
+                    "peak": round(float(grp.max()), 4),
+                    "bins": bins_u8,
+                }
+        except Exception:
+            pass
+
+    # Fallback live MQTT publish ONLY if firmware hasn't sent a direct 2 Hz PT100 JSON packet in >1.5s
+    if mqtt_client and (now_t - _last_fw_json_ts.get(asset_id, 0.0)) > 1.5 and (now_t - _last_raw_live_pub.get(asset_id, 0.0)) >= 0.5 and len(payload_raw) >= 6:
         _last_raw_live_pub[asset_id] = now_t
         try:
             import numpy as np
@@ -464,11 +584,18 @@ async def run_ble_mode(mqtt_client, args):
                 if idx > 0:
                     line_buffer += bytes(raw_buf[:idx]).decode("utf-8", errors="replace")
                     del raw_buf[:idx]
+                if len(raw_buf) < 6:
+                    break
+                # Validate frame header (type=1, payload multiple of 6 up to 192 B); skip false magic match if invalid
+                if raw_buf[4] != 1 or raw_buf[5] == 0 or raw_buf[5] > 192 or (raw_buf[5] % 6) != 0:
+                    line_buffer += bytes(raw_buf[:4]).decode("utf-8", errors="replace")
+                    del raw_buf[:4]
+                    continue
                 if len(raw_buf) < 24:
-                    return
+                    break
                 frame_len = 24 + raw_buf[5]
                 if len(raw_buf) < frame_len:
-                    return
+                    break
                 frame = bytes(raw_buf[:frame_len])
                 del raw_buf[:frame_len]
                 _process_raw_frame(
@@ -480,7 +607,7 @@ async def run_ble_mode(mqtt_client, args):
                     asset_name=_last_node_env.get(ble_asset, {}).get("name", ""),
                     auto_record=getattr(args, "auto_record", False),
                 )
-            if raw_buf:
+            if raw_buf and not raw_buf.startswith(b"\xAA\x55IA"):
                 # Keep trailing 1-3 bytes if they could be the start of 0xAA 0x55 I A
                 tail = 0
                 for k in (3, 2, 1):
@@ -499,11 +626,13 @@ async def run_ble_mode(mqtt_client, args):
                 if line.startswith("{") and line.endswith("}"):
                     try:
                         payload_json = json.loads(line)
-                        # If normal JSON resumed after a raw burst, flush any finished/near-finished burst buffer
+                        # Flush any stale/completed burst buffer ONLY if no raw frames arrived in the last 6.0s
+                        now_j = time.time()
                         for pend_k in [k for k in list(_raw_burst_buffers.keys()) if k[0] == ble_asset]:
-                            pend_e = _raw_burst_buffers.pop(pend_k)
-                            if pend_e["frames"]:
-                                _finalize_raw_burst(ble_asset, pend_k[1], pend_e, args.raw_dir)
+                            if (now_j - _raw_burst_buffers[pend_k].get("last_rx", now_j)) > 6.0:
+                                pend_e = _raw_burst_buffers.pop(pend_k)
+                                if pend_e["frames"]:
+                                    _finalize_raw_burst(ble_asset, pend_k[1], pend_e, args.raw_dir)
 
                         if "meas_hz" in payload_json and "bins" in payload_json:
                             ble_asset = f"xiao-{name.split('-')[-1].lower()}" if "-" in name else str(args.asset)
@@ -597,12 +726,15 @@ async def run_ble_mode(mqtt_client, args):
                             "sample_rate_hz": kinematics["sample_rate_hz"],
                             "burst_state": str(payload_json.get("burst_state", "active"))
                         }
+                        _last_fw_json_ts[asset_id] = time.time()
                         _last_node_env[asset_id] = {
                             "temperature": readings["temperature"],
                             "rpm": readings["rpm"],
                             "battery_pct": readings["battery_pct"],
                             "name": asset_name,
                         }
+                        if any(k in payload_json for k in ("temperature", "temp", "t")):
+                            _record_pt100_temperature(asset_id, readings["temperature"], args.raw_dir)
                         if asset_id in _latest_spectrum:
                             readings["spectrum"] = _latest_spectrum[asset_id]
 
@@ -805,6 +937,8 @@ async def run_serial_worker(mqtt_client, args):
                             "sample_rate_hz": kinematics["sample_rate_hz"],
                             "burst_state": str(data.get("burst_state", "active"))
                         }
+                        if any(k in data for k in ("temperature", "temp", "t")):
+                            _record_pt100_temperature(asset_id, readings["temperature"], args.raw_dir)
                         if asset_id in _latest_spectrum:
                             readings["spectrum"] = _latest_spectrum[asset_id]
 
@@ -900,6 +1034,7 @@ def main():
                     print(f"🟢 [Gateway Streaming] Sensor node '{asset_id}' streaming ACTIVE.")
                 else:
                     _active_streaming_nodes.discard(asset_id)
+                    _flush_pt100_temperature(asset_id, force=True, close_session=True)
                     for k in [k for k in list(_raw_burst_buffers.keys()) if k[0] == asset_id]:
                         del _raw_burst_buffers[k]
                     print(f"🔴 [Gateway Streaming] Sensor node '{asset_id}' streaming PAUSED.")

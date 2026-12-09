@@ -227,7 +227,7 @@ export default function useSensorData(activeAsset = '', onAutoSelectLiveAsset = 
               const vz = item.vibZ !== undefined ? parseFloat(item.vibZ).toFixed(4) : (rawVy * 0.85).toFixed(4);
               const ax = rawAx.toFixed(4);
               const ay = rawAy.toFixed(4);
-              const tp = rawTp.toFixed(1);
+              const tp = rawTp.toFixed(2);
               const rp = rawRp;
 
               const maxPoints = 30;

@@ -84,6 +84,9 @@ Develop a complete industrial condition monitoring system for test rigs and rota
   - Atomic NumPy `.npy` + `.json` persistence in `gateway/rpi_publisher.py` (`sdcard_data/<asset_id>/burst_<YYYYMMDD_HHMMSS>_<rate>Hz.npy`, `int16` shape `(10 * rate_hz, 3)`): hardware-verified `10,000 x 3` rows at 1,000 Hz (`313/313` frames in `17.14 s`) and `80,000 x 3` rows at 8,000 Hz (`2,500/2,500` frames) with `0` dropped frames.
   - Compact `<55 B` 20-byte-chunked BLE NUS control command dispatch (`_dispatch_fw_command`), event-loop binding in `--mode ble`, staggered peripheral MTU/DLE/2M-PHY negotiation (`1.0 s / 1.4 s / 1.8 s` post-connect) preventing `Bluefruit52Lib` + CoreBluetooth LL handshake collisions, fast 5-attempt BLE connect retry, and continuous 2 Hz live MQTT dashboard telemetry computed directly from incoming raw ADXL382 frames during burst transfers.
   - Removed duplicate/unused PSRAM bit-bang helpers, unused 2 Hz summary `.npy` writer, and temporary `.bak` files.
+- **Phase 5.14: Smooth 2 Hz Live PT100 Telemetry Interleaving & Dedicated Temperature NumPy Pipeline (Completed)**:
+  - Capped firmware burst capture windows in `xiao_condition_node.ino` to `<= 0.5 s` (`maxChunk = clamp(rate_hz / 2, 256, 4096)`) and interleaved genuine 2 Hz `emitLiveTelemetryTick()` (`readAllSensors()` ADS1220 24-bit PT100 probe at `0.01 °C` precision + signed ADXL382 kinematics + battery) between BLE burst frames, eliminating multi-second dashboard freezes and false BLE disconnect toasts.
+  - Added dedicated temperature NumPy session persistence in `gateway/rpi_publisher.py` (`sdcard_data/<asset_id>/temperature/temp_<YYYYMMDD_HHMMSS>_2Hz.npy`, `float64` shape `(M, 3)` `[unix_timestamp_s, elapsed_sec, temp_celsius]` + `.json` metadata), live 1 Hz gateway FFT updates during burst transfers, and `0.01 °C` smooth frontend temperature rendering in `useSensorData.jsx`.
 
 ## 4. Current Phase & Next Milestones
 - **Phase 6: Machine Learning Pipeline (Celery + Redis)**:

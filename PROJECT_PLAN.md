@@ -88,6 +88,10 @@
 - [x] **Reliable BLE Control & Continuous 2 Hz Dashboard Feed**: Fixed `_gateway_event_loop` initialization in `--mode ble`, compact `<55 B` chunked BLE NUS command sync, scan-pause during GATT service discovery, and live 2 Hz dashboard telemetry derived directly from incoming raw ADXL382 burst frames.
 - [x] **Codebase Hygiene**: Purged dead PSRAM bit-bang stubs, duplicate 2 Hz summary `.npy` writers, hardcoded `12.8 kHz` labels, and `.bak` files.
 
+## Phase 5.14: Smooth 2 Hz Live PT100 Telemetry Interleaving & Dedicated Temperature NumPy Pipeline (Completed)
+- [x] **Sub-0.5 s Chunked Capture & Live PT100 Interleaving**: Capped ADXL382 burst chunks to `<= 0.5 s` and interleaved genuine 2 Hz `readAllSensors()` PT100 probe readings (`0.01 °C` resolution) between BLE raw frames so dashboard gauges, sparklines, and temperature curves respond smoothly without pausing during 10 s burst transfers.
+- [x] **Dedicated Temperature NumPy Storage**: Persist real 2 Hz PT100 RTD measurements into `sdcard_data/<asset_id>/temperature/temp_<local_ts>_2Hz.npy` (`float64` shape `(M, 3)`: `[unix_timestamp_s, elapsed_sec, temp_celsius]`) + `.json` sidecar, alongside continuous 1 Hz live FFT updates during raw bursts.
+
 ## Phase 6: Machine Learning Pipeline & Background Processing
 *Goal: Transition from baseline anomaly rules to automated ML inference on live telemetry batches.*
 - [ ] Configure Celery background workers connected to Redis task broker.

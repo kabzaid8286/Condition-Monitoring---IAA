@@ -844,7 +844,7 @@ static void emitTelemetryPayload(const char *assetId,
   formatFloat(strVy, sizeof(strVy), vy, 4);
   formatFloat(strAx, sizeof(strAx), ax, 4);
   formatFloat(strAy, sizeof(strAy), ay, 4);
-  formatFloat(strTemp, sizeof(strTemp), temp, 1);
+  formatFloat(strTemp, sizeof(strTemp), temp, 2);
 
   char buf[192];
 
@@ -875,8 +875,18 @@ static void emitTelemetryPayload(const char *assetId,
   // BLE Nordic UART Service telemetry.
 #if HAS_BLE
   if (Bluefruit.connected() && bleuart.notifyEnabled()) {
-    bleuart.write((const uint8_t *)buf, (size_t)n);
-    bleuart.flushTXD();
+    size_t cursor = 0;
+    uint16_t retries = 0;
+    while (cursor < (size_t)n && Bluefruit.connected() && bleuart.notifyEnabled()) {
+      size_t w = bleuart.write((const uint8_t *)buf + cursor, (size_t)n - cursor);
+      if (w == 0) {
+        if (++retries > 50) break;
+        delay(4);
+        continue;
+      }
+      retries = 0;
+      cursor += w;
+    }
   }
 #endif
 }
@@ -1424,6 +1434,29 @@ static void checkBleCommands() {
 
 static unsigned long lastSampleTime = 0;
 
+static void emitLiveTelemetryTick() {
+  float vx = 0.0f;
+  float vy = 0.0f;
+  float ax = 0.0f;
+  float ay = 0.0f;
+  float temp = -999.0f;
+  int rpm = 0;
+
+  readAllSensors(vx, vy, ax, ay, rpm, temp);
+  int battery = readBatteryPercentage();
+  emitTelemetryPayload(
+      g_effectiveAssetId,
+      g_effectiveAssetName,
+      vx,
+      vy,
+      ax,
+      ay,
+      temp,
+      rpm,
+      battery
+  );
+}
+
 void loop() {
 
   // Process any incoming dynamic config commands
@@ -1522,9 +1555,12 @@ void loop() {
       uint16_t totalSeqs = (uint16_t)((burstSamples + 31U) / 32U);
       uint32_t sentSamples = 0;
       uint16_t seq = 0;
+      uint32_t maxChunk = s_targetRateHz / 2UL; // <= 0.5 s capture window so BLE & 2 Hz PT100 stay smooth
+      if (maxChunk < 256UL) maxChunk = 256UL;
+      if (maxChunk > GATE2_RING_CAP) maxChunk = GATE2_RING_CAP;
       while (sentSamples < burstSamples && s_isStreamingActive && Bluefruit.connected() && bleuart.notifyEnabled()) {
         uint32_t chunkSamples = burstSamples - sentSamples;
-        if (chunkSamples > GATE2_RING_CAP) chunkSamples = GATE2_RING_CAP;
+        if (chunkSamples > maxChunk) chunkSamples = maxChunk;
         s_ringHead = 0;
         s_ringCount = 0;
         uint32_t nextUs = micros();
@@ -1540,10 +1576,15 @@ void loop() {
           send_raw_packet(s_burstId, seq++, totalSeqs, off, cnt, s_droppedSamples);
           checkSerialCommands();
           checkBleCommands();
+          unsigned long tNow = millis();
+          if (s_isStreamingActive && (tNow - lastSampleTime >= s_sampleIntervalMs)) {
+            lastSampleTime = tNow;
+            emitLiveTelemetryTick();
+          }
         }
         sentSamples += chunkSamples;
       }
-    } else if (now - s_lastWinMs >= 1000UL) {
+    } else if (now - s_lastWinMs >= 2000UL) {
       s_lastWinMs = now;
       uint32_t winStartUs = micros();
       uint32_t nextUs = winStartUs;
@@ -1612,37 +1653,8 @@ void loop() {
   }
 
   if (s_isStreamingActive && inActiveWindow && (now - lastSampleTime >= s_sampleIntervalMs)) {
-
     lastSampleTime = now;
-
-    float vx = 0.0f;
-    float vy = 0.0f;
-
-    float ax = 0.0f;
-    float ay = 0.0f;
-
-    float temp = -999.0f;
-
-    int rpm = 0;
-
-    // Read accelerometer and PT100.
-    readAllSensors(vx, vy, ax, ay, rpm, temp);
-
-    // Read battery and print diagnostic information.
-    int battery = readBatteryPercentage();
-
-    // Send telemetry to Serial and BLE.
-    emitTelemetryPayload(
-        g_effectiveAssetId,
-        g_effectiveAssetName,
-        vx,
-        vy,
-        ax,
-        ay,
-        temp,
-        rpm,
-        battery
-    );
+    emitLiveTelemetryTick();
   }
 
   yield();
